@@ -9,7 +9,10 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/XYZ1024-alt/dn42-site/internal/bird"
@@ -42,14 +45,19 @@ func NewServer(cfg Config, birdClient bird.Client, runner CommandRunner, logger 
 	}
 }
 
-// Handler returns the configured http.Handler with auth middleware on /agent/v1/*.
+// Handler returns the configured http.Handler with auth, recovery, and logging middleware.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.Handle("GET /agent/v1/status", s.requireBearerAuth(http.HandlerFunc(s.handleStatus)))
 	mux.Handle("POST /agent/v1/lg/route", s.requireBearerAuth(http.HandlerFunc(s.handleLGRoute)))
 	mux.Handle("GET /agent/v1/lg/stream", s.requireBearerAuth(http.HandlerFunc(s.handleLGStream)))
-	return mux
+	return model.WrapHTTPHandler(
+		mux,
+		s.logger,
+		func(r *http.Request) string { return r.RemoteAddr },
+		func(p string) bool { return p == "/healthz" },
+	)
 }
 
 func (s *Server) requireBearerAuth(next http.Handler) http.Handler {
@@ -76,16 +84,42 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	now := s.nowFn().UTC()
+
+	var (
+		statusInfo bird.StatusInfo
+		statusErr  error
+		protoInfo  bird.ProtocolsInfo
+		protoErr   error
+		v4Routes   int
+		v4Err      error
+		v6Routes   int
+		v6Err      error
+	)
+
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		statusInfo, statusErr = s.bird.ShowStatus(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		protoInfo, protoErr = s.bird.ShowProtocolsAll(ctx, s.cfg.OwnASN, s.cfg.Bird.IBGPPeerMap)
+	}()
+	go func() {
+		defer wg.Done()
+		v4Routes, v4Err = s.bird.ShowRouteCount(ctx, s.cfg.Bird.Master4Table)
+	}()
+	go func() {
+		defer wg.Done()
+		v6Routes, v6Err = s.bird.ShowRouteCount(ctx, s.cfg.Bird.Master6Table)
+	}()
+	wg.Wait()
 
 	var errs []string
-
-	statusInfo, statusErr := s.bird.ShowStatus(ctx)
 	if statusErr != nil {
 		errs = append(errs, fmt.Sprintf("show status: %v", statusErr))
 	}
-
-	protoInfo, protoErr := s.bird.ShowProtocolsAll(ctx, s.cfg.OwnASN, s.cfg.Bird.IBGPPeerMap)
 	if protoErr != nil {
 		errs = append(errs, fmt.Sprintf("show protocols: %v", protoErr))
 	}
@@ -96,28 +130,43 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	v4Routes, err := s.bird.ShowRouteCount(ctx, s.cfg.Bird.Master4Table)
-	if err != nil && !bird.IsNotInTable(err) {
-		errs = append(errs, fmt.Sprintf("master4 count: %v", err))
+	if v4Err != nil && !bird.IsNotInTable(v4Err) {
+		errs = append(errs, fmt.Sprintf("master4 count: %v", v4Err))
 	}
-
-	v6Routes, err := s.bird.ShowRouteCount(ctx, s.cfg.Bird.Master6Table)
-	if err != nil && !bird.IsNotInTable(err) {
-		errs = append(errs, fmt.Sprintf("master6 count: %v", err))
+	if v6Err != nil && !bird.IsNotInTable(v6Err) {
+		errs = append(errs, fmt.Sprintf("master6 count: %v", v6Err))
 	}
 
 	roaV4 := protoInfo.ROAV4
-	if roaV4 == 0 && strings.TrimSpace(s.cfg.Bird.ROA4Table) != "" {
-		if count, roaErr := s.bird.ShowRouteCount(ctx, s.cfg.Bird.ROA4Table); roaErr == nil {
-			roaV4 = count
+	roaV6 := protoInfo.ROAV6
+	needROA4 := roaV4 == 0 && strings.TrimSpace(s.cfg.Bird.ROA4Table) != ""
+	needROA6 := roaV6 == 0 && strings.TrimSpace(s.cfg.Bird.ROA6Table) != ""
+	if needROA4 || needROA6 {
+		var roaWG sync.WaitGroup
+		if needROA4 {
+			roaWG.Add(1)
+			go func() {
+				defer roaWG.Done()
+				if count, roaErr := s.bird.ShowRouteCount(ctx, s.cfg.Bird.ROA4Table); roaErr == nil {
+					roaV4 = count
+				}
+			}()
 		}
+		if needROA6 {
+			roaWG.Add(1)
+			go func() {
+				defer roaWG.Done()
+				if count, roaErr := s.bird.ShowRouteCount(ctx, s.cfg.Bird.ROA6Table); roaErr == nil {
+					roaV6 = count
+				}
+			}()
+		}
+		roaWG.Wait()
 	}
 
-	roaV6 := protoInfo.ROAV6
-	if roaV6 == 0 && strings.TrimSpace(s.cfg.Bird.ROA6Table) != "" {
-		if count, roaErr := s.bird.ShowRouteCount(ctx, s.cfg.Bird.ROA6Table); roaErr == nil {
-			roaV6 = count
-		}
+	roaUpdatedAt := strings.TrimSpace(protoInfo.ROAUpdatedAt)
+	if roaUpdatedAt == "" {
+		roaUpdatedAt = strings.TrimSpace(statusInfo.LastReconfig)
 	}
 
 	ebgpPeers := protoInfo.EbgpPeers
@@ -137,7 +186,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		ROA: model.ROAStatus{
 			V4Count:   roaV4,
 			V6Count:   roaV6,
-			UpdatedAt: now.Format(time.RFC3339),
+			UpdatedAt: roaUpdatedAt,
 		},
 		Routes: model.RouteCounts{
 			IPv4: v4Routes,
@@ -189,7 +238,15 @@ func (s *Server) handleLGRoute(w http.ResponseWriter, r *http.Request) {
 		table = s.cfg.Bird.Master6Table
 	}
 
-	routes, raw, err := s.bird.ShowRouteFor(r.Context(), table, resolved.QueryTarget)
+	var (
+		routes []model.RouteEntry
+		raw    string
+	)
+	if detailClient, ok := s.bird.(bird.RouteDetailClient); ok {
+		routes, raw, err = detailClient.ShowRouteForDetail(r.Context(), table, resolved.QueryTarget, req.Detail)
+	} else {
+		routes, raw, err = s.bird.ShowRouteFor(r.Context(), table, resolved.QueryTarget)
+	}
 	if err != nil {
 		s.logger.Error("bird show route failed", "target", resolved.QueryTarget, "error", err)
 		model.WriteAPIError(w, http.StatusBadGateway, model.ErrCodeUpstreamError, "failed to query BIRD route table")
@@ -286,7 +343,7 @@ func (s *Server) handleLGStream(w http.ResponseWriter, r *http.Request) {
 		s.logger.Warn("agent lg stream command error", "tool", tool, "target", canonicalIP, "error", runErr)
 		_ = sse.SendEvent("error", model.APIErrorDetail{
 			Code:    model.ErrCodeUpstreamError,
-			Message: runErr.Error(),
+			Message: sanitizeStreamError(tool, runErr),
 		})
 		return
 	}
@@ -313,4 +370,26 @@ func (s *Server) handleLGStream(w http.ResponseWriter, r *http.Request) {
 		ExitCode:   runRes.ExitCode,
 		DurationMs: durationMs,
 	})
+}
+
+func sanitizeStreamError(tool string, err error) string {
+	toolLabel := "diagnostic tool"
+	switch tool {
+	case model.ToolPing:
+		toolLabel = "ping"
+	case model.ToolMTR:
+		toolLabel = "xmtr"
+	}
+
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errCommandTimeout):
+		return fmt.Sprintf("%s timed out before completing", toolLabel)
+	case errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) || errors.Is(err, errToolNotFound) ||
+		strings.Contains(strings.ToLower(err.Error()), "not found"):
+		return fmt.Sprintf("%s is unavailable on this node", toolLabel)
+	case errors.Is(err, errOutputLimitExceeded):
+		return fmt.Sprintf("%s output exceeded safety limit", toolLabel)
+	default:
+		return fmt.Sprintf("%s execution failed on node", toolLabel)
+	}
 }

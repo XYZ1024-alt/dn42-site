@@ -2,6 +2,7 @@ package security
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"time"
 )
+
+const defaultMaxBuckets = 10000
 
 // ClientIPExtractor extracts the real client IP while trusting proxy headers
 // only when the immediate peer belongs to configured trusted proxy prefixes.
@@ -111,10 +114,12 @@ type tokenBucket struct {
 }
 
 // RateLimiter implements a per-client-IP token bucket limiter.
+// IPv6 clients are normalized to /64 prefixes to prevent suffix-rotation bypasses and memory growth.
 type RateLimiter struct {
 	mu           sync.Mutex
 	ratePerSec   float64
 	burst        float64
+	maxBuckets   int
 	buckets      map[string]*tokenBucket
 	lastCleanup  time.Time
 	nowFn        func() time.Time
@@ -133,6 +138,7 @@ func NewRateLimiter(requestsPerMinute int, burst int) *RateLimiter {
 	return &RateLimiter{
 		ratePerSec:   float64(requestsPerMinute) / 60.0,
 		burst:        float64(burst),
+		maxBuckets:   defaultMaxBuckets,
 		buckets:      make(map[string]*tokenBucket),
 		lastCleanup:  now(),
 		nowFn:        now,
@@ -142,26 +148,35 @@ func NewRateLimiter(requestsPerMinute int, burst int) *RateLimiter {
 
 // Allow reports whether a request from clientIP is permitted and consumes one token if so.
 func (l *RateLimiter) Allow(clientIP string) bool {
+	allowed, _ := l.AllowStatus(clientIP)
+	return allowed
+}
+
+// AllowStatus reports whether a request from clientIP is permitted. When denied, retryAfter
+// indicates the time until the next token becomes available.
+func (l *RateLimiter) AllowStatus(clientIP string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	now := l.nowFn()
 	if now.Sub(l.lastCleanup) >= 2*time.Minute && len(l.buckets) > 256 {
-		for ip, b := range l.buckets {
-			if now.Sub(b.lastSeen) > l.staleTimeout {
-				delete(l.buckets, ip)
-			}
-		}
-		l.lastCleanup = now
+		l.evictExpiredLocked(now)
 	}
 
-	b, exists := l.buckets[clientIP]
+	key := normalizeRateLimitKey(clientIP)
+	b, exists := l.buckets[key]
 	if !exists {
+		if l.maxBuckets > 0 && len(l.buckets) >= l.maxBuckets {
+			l.evictExpiredLocked(now)
+			for len(l.buckets) >= l.maxBuckets {
+				l.evictOldestLocked()
+			}
+		}
 		b = &tokenBucket{
 			tokens:   l.burst,
 			lastSeen: now,
 		}
-		l.buckets[clientIP] = b
+		l.buckets[key] = b
 	} else {
 		elapsed := now.Sub(b.lastSeen).Seconds()
 		if elapsed > 0 {
@@ -174,10 +189,62 @@ func (l *RateLimiter) Allow(clientIP string) bool {
 	}
 
 	if b.tokens < 1.0 {
-		return false
+		needed := 1.0 - b.tokens
+		waitSec := needed / l.ratePerSec
+		retryAfter := time.Duration(math.Ceil(waitSec * float64(time.Second)))
+		if retryAfter <= 0 {
+			retryAfter = time.Second
+		}
+		return false, retryAfter
 	}
 	b.tokens -= 1.0
-	return true
+	return true, 0
+}
+
+func (l *RateLimiter) evictExpiredLocked(now time.Time) {
+	for key, b := range l.buckets {
+		if now.Sub(b.lastSeen) > l.staleTimeout {
+			delete(l.buckets, key)
+		}
+	}
+	l.lastCleanup = now
+}
+
+func (l *RateLimiter) evictOldestLocked() {
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for key, b := range l.buckets {
+		if first || b.lastSeen.Before(oldestTime) {
+			oldestKey = key
+			oldestTime = b.lastSeen
+			first = false
+		}
+	}
+	if !first {
+		delete(l.buckets, oldestKey)
+	}
+}
+
+func normalizeRateLimitKey(clientIP string) string {
+	raw := strings.TrimSpace(clientIP)
+	if raw == "" {
+		return ""
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		if host, _, splitErr := net.SplitHostPort(raw); splitErr == nil {
+			addr, err = netip.ParseAddr(strings.TrimSpace(host))
+		}
+		if err != nil {
+			return raw
+		}
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		return netip.PrefixFrom(addr.WithZone(""), 64).Masked().String()
+	}
+	return addr.String()
 }
 
 // ConcurrencyLimiter enforces global and per-node concurrency caps for Looking Glass operations.

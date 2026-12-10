@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,10 +19,32 @@ import (
 	"github.com/XYZ1024-alt/dn42-site/internal/agent"
 	"github.com/XYZ1024-alt/dn42-site/internal/bird"
 	"github.com/XYZ1024-alt/dn42-site/internal/model"
+	"github.com/XYZ1024-alt/dn42-site/internal/security"
 )
 
 func TestExampleConfigsLoadCleanly(t *testing.T) {
 	serverCfgPath := filepath.Join("..", "..", "configs", "server.example.yaml")
+	prodCfgPath := filepath.Join("..", "..", "configs", "server.production.yaml")
+	agentCfgPath := filepath.Join("..", "..", "configs", "agent.example.yaml")
+
+	// Unmodified placeholder CHANGE_ME tokens must be rejected in non-mock mode.
+	if _, err := LoadConfig(serverCfgPath, false); err == nil {
+		t.Fatalf("expected LoadConfig(%s, false) to reject CHANGE_ME placeholder token", serverCfgPath)
+	}
+	if _, err := agent.LoadConfig(agentCfgPath); err == nil {
+		t.Fatalf("expected agent.LoadConfig(%s) to reject CHANGE_ME placeholder token", agentCfgPath)
+	}
+
+	// Mock mode allows loading server example config without replacing agent tokens.
+	if _, err := LoadConfig(serverCfgPath, true); err != nil {
+		t.Fatalf("LoadConfig(%s, true) error = %v", serverCfgPath, err)
+	}
+
+	// With strong env tokens supplied, all example and production configs load cleanly under strict YAML decoding.
+	t.Setenv("DN42_NODE_US_SJC_TOKEN", "strong-test-token-us-sjc-01")
+	t.Setenv("DN42_NODE_HK_TOKEN", "strong-test-token-hk-000001")
+	t.Setenv("DN42_AGENT_TOKEN", "strong-test-agent-token-001")
+
 	cfg, err := LoadConfig(serverCfgPath, false)
 	if err != nil {
 		t.Fatalf("LoadConfig(%s) error = %v", serverCfgPath, err)
@@ -34,12 +59,15 @@ func TestExampleConfigsLoadCleanly(t *testing.T) {
 		t.Fatalf("unexpected hk coordinates: %+v", cfg.Nodes[1])
 	}
 
-	agentCfgPath := filepath.Join("..", "..", "configs", "agent.example.yaml")
+	if _, err := LoadConfig(prodCfgPath, false); err != nil {
+		t.Fatalf("LoadConfig(%s) error = %v", prodCfgPath, err)
+	}
+
 	aCfg, err := agent.LoadConfig(agentCfgPath)
 	if err != nil {
 		t.Fatalf("agent.LoadConfig(%s) error = %v", agentCfgPath, err)
 	}
-	if aCfg.OwnASN != 4242423367 || aCfg.Bird.SocketPath != "/run/bird/bird.ctl" {
+	if aCfg.NodeID != "hk" || aCfg.OwnASN != 4242423367 || aCfg.Bird.SocketPath != "/run/bird/bird.ctl" {
 		t.Fatalf("unexpected agent example config: %+v", aCfg)
 	}
 	if aCfg.LG.Xmtr.Bin != "xmtr" || aCfg.LG.Xmtr.CacheDir != "/var/cache/dn42-agent" || aCfg.LG.Xmtr.Protocol != "icmp" || aCfg.LG.Xmtr.MinRounds != 5 || aCfg.LG.Xmtr.MaxRounds != 10 || aCfg.LG.Xmtr.MaxTTL != 20 {
@@ -364,7 +392,7 @@ func TestServerToAgentIntegrationAndCaching(t *testing.T) {
 			Region:     "San Jose, US",
 			Role:       "primary",
 			AgentURL:   "http://127.0.0.1:1", // unreachable -> graceful degradation to offline
-			AgentToken: "unused-token",
+			AgentToken: "unused-node-test-token",
 		},
 	}
 
@@ -458,5 +486,297 @@ func TestServerToAgentIntegrationAndCaching(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/lg/stream?nodeId=us-sjc&tool=mtr&target=172.20.0.53", nil))
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), model.ErrCodeNodeOffline) {
 		t.Errorf("offline node stream = %d %s, want 503 NODE_OFFLINE", rec.Code, rec.Body.String())
+	}
+}
+
+func TestServerConfig_StrictYAMLValidationAndOriginGeo(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. Unknown YAML field must be rejected.
+	unknownPath := filepath.Join(tmp, "unknown.yaml")
+	if err := os.WriteFile(unknownPath, []byte("mock: true\nunknown_setting: 123\nnodes:\n  - id: hk\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(unknownPath, false); err == nil {
+		t.Fatalf("expected error for unknown YAML field")
+	}
+
+	// 2. Comment-only / empty file must not fail with YAML EOF error (fails only on empty nodes validation).
+	emptyPath := filepath.Join(tmp, "empty.yaml")
+	if err := os.WriteFile(emptyPath, []byte("# comments only\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(emptyPath, true); err == nil || !strings.Contains(err.Error(), "at least one node") {
+		t.Fatalf("LoadConfig(empty) error = %v, want nodes validation error (not EOF)", err)
+	}
+
+	// 3. Non-mock mode rejects short or CHANGE_ME tokens; mock mode permits missing tokens.
+	cfg := DefaultConfig()
+	cfg.Mock = false
+	cfg.Nodes = []NodeConfig{{ID: "hk", AgentURL: "http://127.0.0.1:9367", AgentToken: "short-token"}}
+	if err := cfg.Validate(); err == nil {
+		t.Errorf("expected Validate() to reject short agent_token")
+	}
+	cfg.Nodes[0].AgentToken = "prefix_change_me_suffix_0001"
+	if err := cfg.Validate(); err == nil {
+		t.Errorf("expected Validate() to reject CHANGE_ME agent_token")
+	}
+	cfg.Nodes[0].AgentToken = "valid-strong-token-012345"
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate() unexpected error for valid token: %v", err)
+	}
+
+	// 4. OriginGeo uses shared geo.CountryName for 70+ countries (not just 7 hardcoded codes).
+	chNode := NodeConfig{
+		Region:      "Zurich, CH",
+		CountryCode: "CH",
+		Latitude:    floatPtr(47.3769),
+		Longitude:   floatPtr(8.5417),
+	}
+	origin := chNode.OriginGeo()
+	if origin == nil || origin.City != "Zurich" || origin.Country != "Switzerland" || origin.CountryCode != "CH" {
+		t.Errorf("OriginGeo(CH) = %+v, want Zurich / Switzerland", origin)
+	}
+}
+
+type blockingStatusProvider struct {
+	calls   atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingStatusProvider) FetchStatus(_ context.Context, node NodeConfig) (model.AgentStatusResponse, int64, error) {
+	n := p.calls.Add(1)
+	if p.started != nil && n == 1 {
+		close(p.started)
+	}
+	if p.release != nil && n == 1 {
+		<-p.release
+	}
+	return model.AgentStatusResponse{
+		BirdVersion: "2.18",
+		RouterID:    node.ID,
+		Routes:      model.RouteCounts{IPv4: int(n) * 100, IPv6: int(n) * 50},
+		EbgpPeers:   []model.EbgpPeer{},
+		IbgpPeers:   []model.IbgpPeer{},
+	}, 5, nil
+}
+
+func (p *blockingStatusProvider) QueryRoute(context.Context, NodeConfig, string, string, bool) (model.AgentRouteResponse, *PreStreamError) {
+	return model.AgentRouteResponse{}, nil
+}
+
+func (p *blockingStatusProvider) StreamLG(context.Context, NodeConfig, string, security.ResolvedTarget, http.ResponseWriter) *PreStreamError {
+	return nil
+}
+
+func TestStatusAggregator_RefreshCooldownAndInitiatorCancel(t *testing.T) {
+	nodes := []NodeConfig{{ID: "hk", Name: "HK"}}
+
+	// 1. Verify ?refresh=1 cooldown prevents cache stampede within 3s and refreshes after >= 3s.
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	provider := &blockingStatusProvider{}
+	agg := NewStatusAggregator(nodes, provider, 10*time.Second, time.Second, nil)
+	agg.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	res1, err := agg.Get(context.Background(), false)
+	if err != nil {
+		t.Fatalf("initial Get() error = %v", err)
+	}
+	if provider.calls.Load() != 1 || res1.Summary.TotalIPv4Routes != 100 {
+		t.Fatalf("unexpected initial fetch: calls=%d routes=%d", provider.calls.Load(), res1.Summary.TotalIPv4Routes)
+	}
+
+	// Within 3s cooldown, forceRefresh=true must return cached result without re-polling.
+	clockMu.Lock()
+	now = now.Add(2 * time.Second)
+	clockMu.Unlock()
+	res2, err := agg.Get(context.Background(), true)
+	if err != nil {
+		t.Fatalf("cooldown Get(forceRefresh=true) error = %v", err)
+	}
+	if provider.calls.Load() != 1 || res2.Summary.TotalIPv4Routes != 100 {
+		t.Fatalf("expected cooldown hit without re-polling: calls=%d routes=%d", provider.calls.Load(), res2.Summary.TotalIPv4Routes)
+	}
+
+	// Once elapsed >= 3s, forceRefresh=true triggers a fresh collection.
+	clockMu.Lock()
+	now = now.Add(2 * time.Second) // t+4s
+	clockMu.Unlock()
+	res3, err := agg.Get(context.Background(), true)
+	if err != nil {
+		t.Fatalf("post-cooldown Get(forceRefresh=true) error = %v", err)
+	}
+	if provider.calls.Load() != 2 || res3.Summary.TotalIPv4Routes != 200 {
+		t.Fatalf("expected refresh after cooldown: calls=%d routes=%d", provider.calls.Load(), res3.Summary.TotalIPv4Routes)
+	}
+
+	// 2. Verify initiator cancellation unblocks immediately while shared waiter still receives result.
+	blockProv := &blockingStatusProvider{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	agg2 := NewStatusAggregator(nodes, blockProv, 10*time.Second, 2*time.Second, nil)
+
+	ctxInitiator, cancelInitiator := context.WithCancel(context.Background())
+	initErrCh := make(chan error, 1)
+	go func() {
+		_, err := agg2.Get(ctxInitiator, false)
+		initErrCh <- err
+	}()
+
+	<-blockProv.started
+
+	waiterResCh := make(chan model.StatusResponse, 1)
+	waiterErrCh := make(chan error, 1)
+	go func() {
+		res, err := agg2.Get(context.Background(), false)
+		if err != nil {
+			waiterErrCh <- err
+			return
+		}
+		waiterResCh <- res
+	}()
+
+	// Give waiter a moment to join inflight, then cancel initiator.
+	time.Sleep(20 * time.Millisecond)
+	cancelInitiator()
+
+	select {
+	case err := <-initErrCh:
+		if err != context.Canceled {
+			t.Fatalf("initiator err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("initiator did not return promptly after context cancellation")
+	}
+
+	close(blockProv.release)
+
+	select {
+	case err := <-waiterErrCh:
+		t.Fatalf("waiter returned error: %v", err)
+	case res := <-waiterResCh:
+		if res.Summary.TotalIPv4Routes != 100 {
+			t.Errorf("waiter got unexpected routes: %d", res.Summary.TotalIPv4Routes)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("waiter did not receive completed aggregation result")
+	}
+}
+
+func TestServer_InfoETagAndRateLimitRetryAfter(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Mock = true
+	cfg.RateLimit.RequestsPerMinute = 30 // 2s per token
+	cfg.RateLimit.Burst = 1
+
+	mockProvider := NewMockNodeProvider()
+	mockProvider.stepDelay = 0
+	srv, err := New(cfg, Options{Provider: mockProvider})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	h := srv.Handler()
+
+	// 1. /api/v1/info sets Cache-Control: public, max-age=60, ETag, and supports 304 Not Modified.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/info", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/info = %d", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "public, max-age=60" {
+		t.Errorf("Cache-Control = %q, want public, max-age=60", cc)
+	}
+	etag := rec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected non-empty ETag on /api/v1/info")
+	}
+
+	req304 := httptest.NewRequest(http.MethodGet, "/api/v1/info", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	h.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
+		t.Errorf("GET /api/v1/info with If-None-Match = %d body=%d, want 304 empty", rec304.Code, rec304.Body.Len())
+	}
+
+	// 2. IPv6 /64 shared bucket + Retry-After header on HTTP 429.
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/lg/route", strings.NewReader(`{"nodeId":"us-sjc","target":"172.20.0.53","detail":true}`))
+	req1.RemoteAddr = "127.0.0.1:40000"
+	req1.Header.Set("X-Forwarded-For", "2001:db8:42:1::1")
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("1st IPv6 LG route = %d %s", rec1.Code, rec1.Body.String())
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/lg/route", strings.NewReader(`{"nodeId":"us-sjc","target":"172.20.0.53","detail":true}`))
+	req2.RemoteAddr = "127.0.0.1:40001"
+	req2.Header.Set("X-Forwarded-For", "2001:db8:42:1::9999")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("2nd IPv6 /64 LG route = %d, want 429", rec2.Code)
+	}
+	ra := rec2.Header().Get("Retry-After")
+	raSecs, err := strconv.Atoi(ra)
+	if err != nil || raSecs < 1 {
+		t.Errorf("Retry-After = %q, want integer >= 1", ra)
+	}
+}
+
+func TestProxySSEStream_LargeLineAndKeepalive(t *testing.T) {
+	if maxSSEScannerBytes != 4*1024*1024+64*1024 {
+		t.Fatalf("maxSSEScannerBytes = %d, want %d", maxSSEScannerBytes, 4*1024*1024+64*1024)
+	}
+
+	pr, pw := io.Pipe()
+	rec := httptest.NewRecorder()
+	sse, err := model.NewSSEWriter(rec)
+	if err != nil {
+		t.Fatalf("NewSSEWriter() error = %v", err)
+	}
+
+	// Build a >300KB single-line SSE data payload (exceeding the legacy 256KB scanner cap).
+	largeText := strings.Repeat("A", 320*1024)
+	largePayload, err := json.Marshal(model.LGStreamLine{Seq: 1, Text: largeText})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	go func() {
+		defer func() { _ = pw.Close() }()
+		// Stay idle long enough to trigger at least one keepalive heartbeat.
+		time.Sleep(110 * time.Millisecond)
+		_, _ = pw.Write([]byte("event: line\ndata: "))
+		_, _ = pw.Write(largePayload)
+		_, _ = pw.Write([]byte("\n\n"))
+		_, _ = pw.Write([]byte("event: done\ndata: {\"exitCode\":0,\"durationMs\":120}\n\n"))
+	}()
+
+	proxySSEStream(
+		context.Background(),
+		pr,
+		sse,
+		NodeConfig{ID: "hk"},
+		security.ResolvedTarget{Original: "172.20.0.53", ResolvedIP: "172.20.0.53", Family: model.FamilyIPv4},
+		35*time.Millisecond,
+	)
+
+	body := rec.Body.String()
+	if !strings.Contains(body, ": keepalive\n\n") {
+		t.Errorf("expected keepalive comment during idle period, body len=%d", len(body))
+	}
+	if !strings.Contains(body, largeText) {
+		t.Errorf("expected >300KB SSE payload to be forwarded intact")
+	}
+	if !strings.Contains(body, "event: done\n") {
+		t.Errorf("expected terminal done event in proxied SSE stream")
 	}
 }

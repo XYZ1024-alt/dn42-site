@@ -29,14 +29,18 @@ var (
 	reTimeToken      = regexp.MustCompile(`^\d{2}:\d{2}:\d{2}(?:\.\d+)?$`)
 )
 
-var birdTimeLayouts = []string{
-	"2006-01-02 15:04:05.000",
-	"2006-01-02 15:04:05.000000",
-	"2006-01-02 15:04:05",
-	time.RFC3339,
-	time.RFC3339Nano,
-	"02-01-2006 15:04:05",
-}
+var (
+	birdZonedTimeLayouts = []string{
+		time.RFC3339,
+		time.RFC3339Nano,
+	}
+	birdLocalTimeLayouts = []string{
+		"2006-01-02 15:04:05.000",
+		"2006-01-02 15:04:05.000000",
+		"2006-01-02 15:04:05",
+		"02-01-2006 15:04:05",
+	}
+)
 
 // ParseStatus parses the output lines of BIRD `show status`.
 func ParseStatus(lines []string) StatusInfo {
@@ -94,6 +98,7 @@ func ParseStatus(lines []string) StatusInfo {
 type protocolDraft struct {
 	name          string
 	proto         string
+	headerTable   string
 	headerState   string
 	since         string
 	headerInfo    string
@@ -106,6 +111,7 @@ type protocolDraft struct {
 	ipv6Exported  int
 	roa4Imported  int
 	roa6Imported  int
+	hasROAChannel bool
 	activeChannel string
 	activeTable   string
 }
@@ -148,8 +154,14 @@ func ParseProtocolsAll(lines []string, ownASN uint32, ibgpPeerMap map[string]str
 		case strings.HasPrefix(trimmed, "Channel "):
 			cur.activeChannel = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "Channel ")))
 			cur.activeTable = ""
+			if cur.activeChannel == "roa4" || cur.activeChannel == "roa6" {
+				cur.hasROAChannel = true
+			}
 		case strings.HasPrefix(trimmed, "Table:"):
 			cur.activeTable = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "Table:")))
+			if strings.Contains(cur.activeTable, "roa") {
+				cur.hasROAChannel = true
+			}
 		case strings.HasPrefix(trimmed, "BGP state:"):
 			cur.bgpState = strings.TrimSpace(strings.TrimPrefix(trimmed, "BGP state:"))
 		case strings.HasPrefix(trimmed, "Neighbor AS:"):
@@ -179,9 +191,22 @@ func ParseProtocolsAll(lines []string, ownASN uint32, ibgpPeerMap map[string]str
 		}
 	}
 
+	var latestROATime time.Time
+	var fallbackROASince string
+
 	for _, d := range drafts {
 		result.ROAV4 += d.roa4Imported
 		result.ROAV6 += d.roa6Imported
+
+		if isROAProtocol(d) && strings.TrimSpace(d.since) != "" {
+			if ts, ok := parseBirdTime(d.since); ok {
+				if latestROATime.IsZero() || ts.After(latestROATime) {
+					latestROATime = ts
+				}
+			} else if fallbackROASince == "" {
+				fallbackROASince = strings.TrimSpace(d.since)
+			}
+		}
 
 		if !strings.EqualFold(d.proto, "BGP") {
 			continue
@@ -232,7 +257,30 @@ func ParseProtocolsAll(lines []string, ownASN uint32, ibgpPeerMap map[string]str
 		})
 	}
 
+	if !latestROATime.IsZero() {
+		result.ROAUpdatedAt = latestROATime.UTC().Format(time.RFC3339)
+	} else if fallbackROASince != "" {
+		result.ROAUpdatedAt = fallbackROASince
+	}
+
 	return result
+}
+
+func isROAProtocol(d *protocolDraft) bool {
+	if strings.EqualFold(d.proto, "BGP") {
+		return false
+	}
+	if d.hasROAChannel || d.roa4Imported > 0 || d.roa6Imported > 0 {
+		return true
+	}
+	if strings.EqualFold(d.proto, "RPKI") {
+		return true
+	}
+	if strings.Contains(strings.ToLower(d.headerTable), "roa") {
+		return true
+	}
+	lowerName := strings.ToLower(d.name)
+	return strings.Contains(lowerName, "roa") || strings.Contains(lowerName, "rpki")
 }
 
 func parseProtocolHeaderLine(line string) (*protocolDraft, bool) {
@@ -265,6 +313,7 @@ func parseProtocolHeaderLine(line string) (*protocolDraft, bool) {
 	return &protocolDraft{
 		name:        name,
 		proto:       proto,
+		headerTable: fields[2],
 		headerState: state,
 		since:       since,
 		headerInfo:  info,
@@ -468,8 +517,16 @@ func parseCommunityTuples(raw string) []string {
 
 func parseBirdTime(raw string) (time.Time, bool) {
 	val := strings.TrimSpace(raw)
-	for _, layout := range birdTimeLayouts {
+	if val == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range birdZonedTimeLayouts {
 		if ts, err := time.Parse(layout, val); err == nil {
+			return ts, true
+		}
+	}
+	for _, layout := range birdLocalTimeLayouts {
+		if ts, err := time.ParseInLocation(layout, val, time.Local); err == nil {
 			return ts, true
 		}
 	}

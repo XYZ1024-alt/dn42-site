@@ -1,12 +1,16 @@
 package agent
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/XYZ1024-alt/dn42-site/internal/security"
 	"gopkg.in/yaml.v3"
 )
 
@@ -98,7 +102,9 @@ func LoadConfig(path string) (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("read agent config %q: %w", path, err)
 		}
-		if err := yaml.Unmarshal(data, &cfg); err != nil {
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		dec.KnownFields(true)
+		if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 			return Config{}, fmt.Errorf("parse agent config %q: %w", path, err)
 		}
 	}
@@ -146,8 +152,12 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Listen) == "" {
 		return fmt.Errorf("agent config: listen address must not be empty")
 	}
-	if strings.TrimSpace(c.AuthToken) == "" {
-		return fmt.Errorf("agent config: auth_token (or DN42_AGENT_TOKEN) must not be empty")
+	c.NodeID = strings.TrimSpace(c.NodeID)
+	if c.NodeID == "" {
+		return fmt.Errorf("agent config: node_id (or DN42_AGENT_NODE_ID) must not be empty")
+	}
+	if err := security.ValidateAuthToken(c.AuthToken); err != nil {
+		return fmt.Errorf("agent config: invalid auth_token (or DN42_AGENT_TOKEN): %w", err)
 	}
 	if _, err := c.BirdTimeout(); err != nil {
 		return fmt.Errorf("agent config: invalid bird.timeout: %w", err)

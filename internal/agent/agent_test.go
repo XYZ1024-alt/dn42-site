@@ -5,17 +5,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	ipdb "github.com/bird-chinese-community/DN42-IPDB-SDK/go"
 
 	"github.com/XYZ1024-alt/dn42-site/internal/bird"
+	"github.com/XYZ1024-alt/dn42-site/internal/geo"
 	"github.com/XYZ1024-alt/dn42-site/internal/model"
 )
 
@@ -543,15 +548,15 @@ func TestGeoFallbackPriorityAndAnycastProtection(t *testing.T) {
 	}
 
 	// 5. Hostname PoP parser handles real DN42 hostnames and rejects generic words.
-	if g := inferGeoFromHostname("us-sjc.xyz1024.dn42"); g == nil || g.City != "San Jose" {
-		t.Fatalf("inferGeoFromHostname(us-sjc.xyz1024.dn42) = %+v, want San Jose", g)
+	if g := geo.InferFromHostname("us-sjc.xyz1024.dn42"); g == nil || g.City != "San Jose" {
+		t.Fatalf("geo.InferFromHostname(us-sjc.xyz1024.dn42) = %+v, want San Jose", g)
 	}
-	if g := inferGeoFromHostname("hk.xyz1024.dn42"); g == nil || g.City != "Hong Kong" {
-		t.Fatalf("inferGeoFromHostname(hk.xyz1024.dn42) = %+v, want Hong Kong", g)
+	if g := geo.InferFromHostname("hk.xyz1024.dn42"); g == nil || g.City != "Hong Kong" {
+		t.Fatalf("geo.InferFromHostname(hk.xyz1024.dn42) = %+v, want Hong Kong", g)
 	}
 	for _, nonPop := range []string{"anycast.dn42", "dns1.example.dn42", "core-transit.dn42", "router.dn42"} {
-		if g := inferGeoFromHostname(nonPop); g != nil {
-			t.Errorf("inferGeoFromHostname(%q) = %+v, want nil", nonPop, g)
+		if g := geo.InferFromHostname(nonPop); g != nil {
+			t.Errorf("geo.InferFromHostname(%q) = %+v, want nil", nonPop, g)
 		}
 	}
 }
@@ -673,5 +678,269 @@ func TestExecCommandRunner_MissingXmtrBinary(t *testing.T) {
 	_, err := runner.Run(context.Background(), model.ToolMTR, "172.20.0.53", model.FamilyIPv4, StreamCallbacks{})
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "not found") {
 		t.Fatalf("expected missing binary error, got: %v", err)
+	}
+}
+
+func TestLoadConfig_StrictYAMLAndValidation(t *testing.T) {
+	tmp := t.TempDir()
+
+	// 1. Unknown field must be rejected by KnownFields(true).
+	unknownPath := filepath.Join(tmp, "unknown.yaml")
+	if err := os.WriteFile(unknownPath, []byte("node_id: hk\nauth_token: valid-strong-token-123456\ntypo_key: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadConfig(unknownPath); err == nil {
+		t.Fatalf("expected error for unknown YAML field")
+	}
+
+	// 2. Empty / comment-only file handles io.EOF cleanly and accepts env overrides.
+	commentOnlyPath := filepath.Join(tmp, "comments.yaml")
+	if err := os.WriteFile(commentOnlyPath, []byte("# comment only config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DN42_AGENT_NODE_ID", "hk")
+	t.Setenv("DN42_AGENT_TOKEN", "valid-strong-env-token-01")
+	cfg, err := LoadConfig(commentOnlyPath)
+	if err != nil {
+		t.Fatalf("LoadConfig(comment-only) error = %v", err)
+	}
+	if cfg.NodeID != "hk" || cfg.AuthToken != "valid-strong-env-token-01" {
+		t.Errorf("unexpected config from comment-only + env: %+v", cfg)
+	}
+
+	// 3. Validate rejects missing NodeID, CHANGE_ME placeholder, and short tokens.
+	badCfg := DefaultConfig()
+	badCfg.AuthToken = "valid-strong-token-123456"
+	badCfg.NodeID = ""
+	if err := badCfg.Validate(); err == nil {
+		t.Errorf("expected Validate() to reject empty node_id")
+	}
+
+	badCfg.NodeID = "hk"
+	for _, badTok := range []string{"", "too-short", "CHANGE_ME_STRONG_TOKEN", "my_change_me_token_12345"} {
+		badCfg.AuthToken = badTok
+		if err := badCfg.Validate(); err == nil {
+			t.Errorf("expected Validate() to reject auth_token %q", badTok)
+		}
+	}
+}
+
+type concurrentBirdClient struct {
+	arrived   atomic.Int32
+	allReady  chan struct{}
+	status    bird.StatusInfo
+	protocols bird.ProtocolsInfo
+	counts    map[string]int
+}
+
+func (c *concurrentBirdClient) barrier(ctx context.Context) error {
+	if c.arrived.Add(1) == 4 {
+		close(c.allReady)
+	}
+	select {
+	case <-c.allReady:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(2 * time.Second):
+		return errors.New("queries did not run concurrently")
+	}
+}
+
+func (c *concurrentBirdClient) ShowStatus(ctx context.Context) (bird.StatusInfo, error) {
+	if err := c.barrier(ctx); err != nil {
+		return bird.StatusInfo{}, err
+	}
+	return c.status, nil
+}
+
+func (c *concurrentBirdClient) ShowProtocolsAll(ctx context.Context, _ uint32, _ map[string]string) (bird.ProtocolsInfo, error) {
+	if err := c.barrier(ctx); err != nil {
+		return bird.ProtocolsInfo{}, err
+	}
+	return c.protocols, nil
+}
+
+func (c *concurrentBirdClient) ShowRouteCount(ctx context.Context, table string) (int, error) {
+	if err := c.barrier(ctx); err != nil {
+		return 0, err
+	}
+	return c.counts[table], nil
+}
+
+func (c *concurrentBirdClient) ShowRouteFor(_ context.Context, _, _ string) ([]model.RouteEntry, string, error) {
+	return nil, "", nil
+}
+
+func TestHandleStatus_ConcurrentQueriesAndROATimestamp(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.NodeID = "hk"
+	cfg.AuthToken = "super-secret-token-1234"
+
+	// 1. Concurrent barrier verifies all 4 BIRD queries execute in parallel, and ROAUpdatedAt takes priority.
+	cb := &concurrentBirdClient{
+		allReady: make(chan struct{}),
+		status: bird.StatusInfo{
+			BirdVersion:  "2.18",
+			RouterID:     "172.20.17.67",
+			LastReconfig: "2026-12-09T01:00:00Z",
+		},
+		protocols: bird.ProtocolsInfo{
+			ROAV4:        4820,
+			ROAV6:        4390,
+			ROAUpdatedAt: "2026-12-10T05:30:00Z",
+		},
+		counts: map[string]int{"master4": 1400, "master6": 1200},
+	}
+
+	h := NewServer(cfg, cb, &fakeRunner{}, nil).Handler()
+	req := httptest.NewRequest(http.MethodGet, "/agent/v1/status", nil)
+	req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /agent/v1/status = %d %s", rec.Code, rec.Body.String())
+	}
+	var st model.AgentStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if st.ROA.UpdatedAt != "2026-12-10T05:30:00Z" {
+		t.Errorf("ROA.UpdatedAt = %q, want 2026-12-10T05:30:00Z", st.ROA.UpdatedAt)
+	}
+
+	// 2. When ROAUpdatedAt is empty, falls back to LastReconfig (not fabricated now).
+	fb := &fakeBirdClient{
+		status: bird.StatusInfo{
+			BirdVersion:  "2.18",
+			LastReconfig: "2026-12-08T12:00:00Z",
+		},
+		protocols: bird.ProtocolsInfo{ROAV4: 100, ROAV6: 100},
+		counts:    map[string]int{"master4": 10, "master6": 10},
+	}
+	h2 := NewServer(cfg, fb, &fakeRunner{}, nil).Handler()
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal fallback status: %v", err)
+	}
+	if st.ROA.UpdatedAt != "2026-12-08T12:00:00Z" {
+		t.Errorf("fallback ROA.UpdatedAt = %q, want LastReconfig", st.ROA.UpdatedAt)
+	}
+
+	// 3. When both are empty, ROA.UpdatedAt remains empty rather than fabricating current time.
+	fb.status.LastReconfig = ""
+	rec = httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal empty roa status: %v", err)
+	}
+	if st.ROA.UpdatedAt != "" {
+		t.Errorf("expected empty ROA.UpdatedAt when neither ROA nor LastReconfig is available, got %q", st.ROA.UpdatedAt)
+	}
+}
+
+type detailRecordingBirdClient struct {
+	fakeBirdClient
+	lastDetail bool
+	called     bool
+}
+
+func (d *detailRecordingBirdClient) ShowRouteForDetail(_ context.Context, _, _ string, detail bool) ([]model.RouteEntry, string, error) {
+	d.called = true
+	d.lastDetail = detail
+	return d.routes, d.raw, nil
+}
+
+func TestHandleLGRoute_DetailFlag(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.NodeID = "hk"
+	cfg.AuthToken = "super-secret-token-1234"
+	bc := &detailRecordingBirdClient{
+		fakeBirdClient: fakeBirdClient{raw: "Table master4:"},
+	}
+	h := NewServer(cfg, bc, &fakeRunner{}, nil).Handler()
+
+	for _, want := range []bool{false, true} {
+		bc.called = false
+		body := fmt.Sprintf(`{"target":"172.20.0.53","family":"ipv4","detail":%t}`, want)
+		req := httptest.NewRequest(http.MethodPost, "/agent/v1/lg/route", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("detail=%t status=%d body=%s", want, rec.Code, rec.Body.String())
+		}
+		if !bc.called || bc.lastDetail != want {
+			t.Errorf("detail=%t: called=%v lastDetail=%v", want, bc.called, bc.lastDetail)
+		}
+	}
+}
+
+func TestHandleLGStream_ErrorSanitizationAndProcessConfig(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.NodeID = "hk"
+	cfg.AuthToken = "super-secret-token-1234"
+
+	cases := []struct {
+		name         string
+		tool         string
+		runErr       error
+		wantContains string
+		forbid       string
+	}{
+		{
+			name:         "timeout",
+			tool:         model.ToolMTR,
+			runErr:       fmt.Errorf("%w: /opt/secret/xmtr timed out after 25s", errCommandTimeout),
+			wantContains: "xmtr timed out",
+			forbid:       "/opt/secret",
+		},
+		{
+			name:         "missing binary",
+			tool:         model.ToolMTR,
+			runErr:       fmt.Errorf("%w: xmtr binary \"/usr/local/private/xmtr\" not found", errToolNotFound),
+			wantContains: "xmtr is unavailable",
+			forbid:       "/usr/local/private",
+		},
+		{
+			name:         "output overflow",
+			tool:         model.ToolMTR,
+			runErr:       fmt.Errorf("%w: exceeded 4194304 bytes", errOutputLimitExceeded),
+			wantContains: "exceeded safety limit",
+			forbid:       "4194304",
+		},
+		{
+			name:         "generic syscall failure",
+			tool:         model.ToolPing,
+			runErr:       errors.New("fork/exec /bin/ping: operation not permitted (EPERM)"),
+			wantContains: "ping execution failed",
+			forbid:       "/bin/ping",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeRunner{err: tc.runErr, result: RunResult{ExitCode: -1}}
+			h := NewServer(cfg, &fakeBirdClient{}, runner, nil).Handler()
+			req := httptest.NewRequest(http.MethodGet, "/agent/v1/lg/stream?tool="+tc.tool+"&target=172.20.0.53&family=ipv4", nil)
+			req.Header.Set("Authorization", "Bearer "+cfg.AuthToken)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+
+			body := rec.Body.String()
+			if !strings.Contains(body, "event: error\n") || !strings.Contains(body, tc.wantContains) {
+				t.Errorf("SSE body missing %q:\n%s", tc.wantContains, body)
+			}
+			if strings.Contains(body, tc.forbid) {
+				t.Errorf("SSE error leaked internal detail %q:\n%s", tc.forbid, body)
+			}
+		})
+	}
+
+	cmd := exec.Command("ping")
+	configureCommandProcess(cmd)
+	if cmd.WaitDelay != 2*time.Second {
+		t.Errorf("cmd.WaitDelay = %v, want 2s", cmd.WaitDelay)
 	}
 }

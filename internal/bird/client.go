@@ -31,10 +31,11 @@ type StatusInfo struct {
 
 // ProtocolsInfo holds structured protocol telemetry parsed from `show protocols all`.
 type ProtocolsInfo struct {
-	EbgpPeers []model.EbgpPeer
-	IbgpPeers []model.IbgpPeer
-	ROAV4     int
-	ROAV6     int
+	EbgpPeers    []model.EbgpPeer
+	IbgpPeers    []model.IbgpPeer
+	ROAV4        int
+	ROAV6        int
+	ROAUpdatedAt string
 }
 
 // Client abstracts BIRD 2 control socket queries.
@@ -43,6 +44,11 @@ type Client interface {
 	ShowProtocolsAll(ctx context.Context, ownASN uint32, ibgpPeerMap map[string]string) (ProtocolsInfo, error)
 	ShowRouteCount(ctx context.Context, table string) (int, error)
 	ShowRouteFor(ctx context.Context, table, target string) ([]model.RouteEntry, string, error)
+}
+
+// RouteDetailClient is an optional extension of Client allowing callers to toggle BIRD `all` route details.
+type RouteDetailClient interface {
+	ShowRouteForDetail(ctx context.Context, table, target string, detail bool) ([]model.RouteEntry, string, error)
 }
 
 // Response represents a framed reply from BIRD's control socket.
@@ -194,15 +200,26 @@ func (c *SocketClient) ShowRouteCount(ctx context.Context, table string) (int, e
 // ShowRouteFor runs `show route [table <table>] for <target> all`.
 // If BIRD reports 8001 (Network not in table), it returns an empty slice and the message with nil error.
 func (c *SocketClient) ShowRouteFor(ctx context.Context, table, target string) ([]model.RouteEntry, string, error) {
+	return c.ShowRouteForDetail(ctx, table, target, true)
+}
+
+// ShowRouteForDetail runs `show route [table <table>] for <target> [all]`.
+// When detail is true, BIRD's `all` modifier is appended to return full BGP attributes.
+// If BIRD reports 8001 (Network not in table), it returns an empty slice and the message with nil error.
+func (c *SocketClient) ShowRouteForDetail(ctx context.Context, table, target string, detail bool) ([]model.RouteEntry, string, error) {
 	if strings.ContainsAny(target, " \t\r\n\x00;\"'") {
 		return nil, "", fmt.Errorf("invalid bird route target %q", target)
 	}
-	cmd := fmt.Sprintf("show route for %s all", target)
+	suffix := ""
+	if detail {
+		suffix = " all"
+	}
+	cmd := fmt.Sprintf("show route for %s%s", target, suffix)
 	if strings.TrimSpace(table) != "" {
 		if !isSafeTableName(table) {
 			return nil, "", fmt.Errorf("invalid bird table name %q", table)
 		}
-		cmd = fmt.Sprintf("show route table %s for %s all", table, target)
+		cmd = fmt.Sprintf("show route table %s for %s%s", table, target, suffix)
 	}
 	resp, err := c.Command(ctx, cmd)
 	if err != nil {

@@ -58,8 +58,34 @@ func TestSocketClient_ShowStatus(t *testing.T) {
 	if info.UptimeSeconds != 86400 {
 		t.Errorf("UptimeSeconds = %d, want 86400", info.UptimeSeconds)
 	}
-	if info.LastReconfig != "2026-12-10T01:00:00Z" {
-		t.Errorf("LastReconfig = %q, want 2026-12-10T01:00:00Z", info.LastReconfig)
+	wantReconfig := time.Date(2026, 12, 10, 1, 0, 0, 0, time.Local).UTC().Format(time.RFC3339)
+	if info.LastReconfig != wantReconfig {
+		t.Errorf("LastReconfig = %q, want %s", info.LastReconfig, wantReconfig)
+	}
+}
+
+func TestParseBirdTime_LocalAndZoned(t *testing.T) {
+	// Time without timezone must be parsed in time.Local.
+	localTS, ok := parseBirdTime("2026-12-10 01:00:00.000")
+	if !ok {
+		t.Fatalf("parseBirdTime(local) failed")
+	}
+	wantLocal := time.Date(2026, 12, 10, 1, 0, 0, 0, time.Local)
+	if !localTS.Equal(wantLocal) {
+		t.Errorf("local parsed = %v, want %v", localTS, wantLocal)
+	}
+
+	// Zoned RFC3339 timestamps must preserve their explicit offset.
+	zonedTS, ok := parseBirdTime("2026-12-10T01:00:00+02:00")
+	if !ok {
+		t.Fatalf("parseBirdTime(RFC3339) failed")
+	}
+	if got := zonedTS.UTC().Format(time.RFC3339); got != "2026-12-09T23:00:00Z" {
+		t.Errorf("zoned parsed UTC = %q, want 2026-12-09T23:00:00Z", got)
+	}
+
+	if _, ok := parseBirdTime("   "); ok {
+		t.Errorf("expected empty timestamp to fail parsing")
 	}
 }
 
@@ -131,6 +157,10 @@ func TestSocketClient_ShowProtocolsAll_AndNoEndpointLeak(t *testing.T) {
 	}
 	if info.ROAV4 != 4820 || info.ROAV6 != 4390 {
 		t.Errorf("ROA counts = (%d, %d), want (4820, 4390)", info.ROAV4, info.ROAV6)
+	}
+	wantROAUpdated := time.Date(2026, 12, 1, 0, 0, 1, 0, time.Local).UTC().Format(time.RFC3339)
+	if info.ROAUpdatedAt != wantROAUpdated {
+		t.Errorf("ROAUpdatedAt = %q, want %s", info.ROAUpdatedAt, wantROAUpdated)
 	}
 	if len(info.EbgpPeers) != 2 {
 		t.Fatalf("len(EbgpPeers) = %d, want 2", len(info.EbgpPeers))
@@ -259,5 +289,61 @@ func TestSocketClient_RejectsCommandInjection(t *testing.T) {
 	c := newMockPipeClient(t, func(cmd string) string { return "0000 \n" })
 	if _, err := c.Command(context.Background(), "show status\nconfigure"); err == nil {
 		t.Fatalf("expected error for command with newline")
+	}
+}
+
+func TestParseProtocolsAll_ROAUpdatedAtLatestAndRPKI(t *testing.T) {
+	lines := []string{
+		"Name       Proto      Table      State  Since         Info",
+		"dn42_roa4  Static     roa_v4     up     2026-12-01 00:00:01",
+		"  Channel roa4",
+		"    Table: roa_v4",
+		"    Routes: 100 imported, 0 exported, 100 preferred",
+		"rpki_main  RPKI       ---        up     2026-12-10 09:15:00  Established",
+		"  Channel roa6",
+		"    Table: roa_v6",
+		"    Routes: 200 imported, 0 exported, 200 preferred",
+	}
+
+	info := ParseProtocolsAll(lines, 4242423367, nil)
+	if info.ROAV4 != 100 || info.ROAV6 != 200 {
+		t.Errorf("ROA counts = (%d, %d), want (100, 200)", info.ROAV4, info.ROAV6)
+	}
+	wantLatest := time.Date(2026, 12, 10, 9, 15, 0, 0, time.Local).UTC().Format(time.RFC3339)
+	if info.ROAUpdatedAt != wantLatest {
+		t.Errorf("ROAUpdatedAt = %q, want %s", info.ROAUpdatedAt, wantLatest)
+	}
+
+	// No ROA/RPKI protocol present leaves ROAUpdatedAt empty.
+	bgpOnly := ParseProtocolsAll([]string{
+		"dn42_peer  BGP  ---  up  2026-12-10 09:15:00  Established",
+		"  Neighbor AS: 4242421234",
+	}, 4242423367, nil)
+	if bgpOnly.ROAUpdatedAt != "" {
+		t.Errorf("expected empty ROAUpdatedAt for BGP-only protocols, got %q", bgpOnly.ROAUpdatedAt)
+	}
+}
+
+func TestSocketClient_ShowRouteForDetail(t *testing.T) {
+	var seenCmds []string
+	c := newMockPipeClient(t, func(cmd string) string {
+		seenCmds = append(seenCmds, cmd)
+		return "1007-Table master4:\n 172.20.0.0/24 unicast [dn42_peer 2026-12-01 04:12:00] * (100)\n0000 \n"
+	})
+
+	if _, _, err := c.ShowRouteForDetail(context.Background(), "master4", "172.20.0.53", false); err != nil {
+		t.Fatalf("ShowRouteForDetail(false) error = %v", err)
+	}
+	if _, _, err := c.ShowRouteForDetail(context.Background(), "master4", "172.20.0.53", true); err != nil {
+		t.Fatalf("ShowRouteForDetail(true) error = %v", err)
+	}
+	if len(seenCmds) != 2 {
+		t.Fatalf("seenCmds = %v", seenCmds)
+	}
+	if seenCmds[0] != "show route table master4 for 172.20.0.53" {
+		t.Errorf("detail=false cmd = %q, want without 'all'", seenCmds[0])
+	}
+	if seenCmds[1] != "show route table master4 for 172.20.0.53 all" {
+		t.Errorf("detail=true cmd = %q, want with 'all'", seenCmds[1])
 	}
 }

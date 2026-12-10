@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"path"
 	"strings"
+
+	"github.com/XYZ1024-alt/dn42-site/internal/model"
 )
 
 //go:embed all:dist
@@ -17,8 +19,33 @@ func DistFS() (fs.FS, error) {
 }
 
 // SPAHandler serves static assets from staticFS with SPA fallback to index.html.
+// Hidden dotfiles/dot-directories are rejected with 404, and index.html is preloaded with a strong ETag.
 func SPAHandler(staticFS fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(staticFS))
+	indexData, indexErr := fs.ReadFile(staticFS, "index.html")
+	indexETag := ""
+	if indexErr == nil {
+		indexETag = model.StrongETag(indexData)
+	}
+
+	serveIndex := func(w http.ResponseWriter, r *http.Request) {
+		if indexErr != nil {
+			http.Error(w, "frontend bundle missing", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("ETag", indexETag)
+		if model.MatchETag(r.Header.Get("If-None-Match"), indexETag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		if r.Method == http.MethodHead {
+			return
+		}
+		_, _ = w.Write(indexData)
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -29,8 +56,13 @@ func SPAHandler(staticFS fs.FS) http.Handler {
 		cleanPath := path.Clean("/" + r.URL.Path)
 		relPath := strings.TrimPrefix(cleanPath, "/")
 
+		if hasDotSegment(relPath) {
+			http.NotFound(w, r)
+			return
+		}
+
 		if relPath == "" || relPath == "index.html" {
-			serveIndexHTML(w, r, staticFS)
+			serveIndex(w, r)
 			return
 		}
 
@@ -52,21 +84,18 @@ func SPAHandler(staticFS fs.FS) http.Handler {
 		}
 
 		// SPA fallback to index.html for client-side routes.
-		serveIndexHTML(w, r, staticFS)
+		serveIndex(w, r)
 	})
 }
 
-func serveIndexHTML(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
-	data, err := fs.ReadFile(staticFS, "index.html")
-	if err != nil {
-		http.Error(w, "frontend bundle missing", http.StatusInternalServerError)
-		return
+func hasDotSegment(relPath string) bool {
+	if relPath == "" {
+		return false
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return
+	for _, seg := range strings.Split(relPath, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
 	}
-	_, _ = w.Write(data)
+	return false
 }

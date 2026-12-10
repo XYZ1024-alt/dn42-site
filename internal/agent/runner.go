@@ -22,6 +22,13 @@ const (
 	maxXmtrStdoutBytes     = 4 * 1024 * 1024
 	progressTickInterval   = 400 * time.Millisecond
 	xmtrProgressTotalSteps = 4
+	subprocessWaitDelay    = 2 * time.Second
+)
+
+var (
+	errToolNotFound        = errors.New("diagnostic tool unavailable")
+	errCommandTimeout      = errors.New("diagnostic command timed out")
+	errOutputLimitExceeded = errors.New("diagnostic output exceeded safety limit")
 )
 
 var reXmtrProgressLine = regexp.MustCompile(`^\[(\d+)/(\d+)\]\s*(.*)$`)
@@ -222,6 +229,7 @@ func (r *ExecCommandRunner) runPing(ctx context.Context, targetIP, family string
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, bin, args...)
+	configureCommandProcess(cmd)
 
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
@@ -230,6 +238,9 @@ func (r *ExecCommandRunner) runPing(ctx context.Context, targetIP, family string
 	if err := cmd.Start(); err != nil {
 		_ = pw.Close()
 		_ = pr.Close()
+		if errors.Is(err, exec.ErrNotFound) || os.IsNotExist(err) {
+			return RunResult{ExitCode: -1}, fmt.Errorf("%w: ping binary %q not found on node: %w", errToolNotFound, bin, err)
+		}
 		return RunResult{ExitCode: -1}, fmt.Errorf("start ping: %w", err)
 	}
 
@@ -266,15 +277,15 @@ func (r *ExecCommandRunner) runPing(ctx context.Context, targetIP, family string
 		return RunResult{ExitCode: -1}, fmt.Errorf("read ping output: %w", scanErr)
 	}
 	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			return RunResult{ExitCode: exitErr.ExitCode()}, nil
-		}
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return RunResult{ExitCode: 124}, fmt.Errorf("ping timed out after %s", timeout)
+			return RunResult{ExitCode: 124}, fmt.Errorf("%w: ping timed out after %s", errCommandTimeout, timeout)
 		}
 		if errors.Is(runCtx.Err(), context.Canceled) {
 			return RunResult{ExitCode: -1}, fmt.Errorf("ping canceled: %w", runCtx.Err())
+		}
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			return RunResult{ExitCode: exitErr.ExitCode()}, nil
 		}
 		return RunResult{ExitCode: -1}, fmt.Errorf("wait ping: %w", waitErr)
 	}
@@ -305,6 +316,7 @@ func (r *ExecCommandRunner) runXmtr(ctx context.Context, targetIP, family string
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, bin, args...)
+	configureCommandProcess(cmd)
 	cmd.Env = BuildXmtrEnv(os.Environ(), r.Xmtr.CacheDir)
 
 	stdoutBuf := &limitedBuffer{max: maxXmtrStdoutBytes}
@@ -318,7 +330,7 @@ func (r *ExecCommandRunner) runXmtr(ctx context.Context, targetIP, family string
 	startedAt := time.Now()
 	if err := cmd.Start(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) || os.IsNotExist(err) {
-			return RunResult{ExitCode: -1}, fmt.Errorf("xmtr binary %q not found on node", bin)
+			return RunResult{ExitCode: -1}, fmt.Errorf("%w: xmtr binary %q not found on node: %w", errToolNotFound, bin, err)
 		}
 		return RunResult{ExitCode: -1}, fmt.Errorf("start xmtr: %w", err)
 	}
@@ -427,7 +439,7 @@ waitProcess:
 	}
 	if waitErr != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return RunResult{ExitCode: 124}, fmt.Errorf("xmtr timed out after %s", hardTimeout)
+			return RunResult{ExitCode: 124}, fmt.Errorf("%w: xmtr timed out after %s", errCommandTimeout, hardTimeout)
 		}
 		if errors.Is(runCtx.Err(), context.Canceled) {
 			return RunResult{ExitCode: -1}, fmt.Errorf("xmtr canceled: %w", runCtx.Err())
@@ -442,7 +454,7 @@ waitProcess:
 		return RunResult{ExitCode: -1}, fmt.Errorf("wait xmtr: %w", waitErr)
 	}
 	if stdoutBuf.overflow {
-		return RunResult{ExitCode: -1}, fmt.Errorf("xmtr JSON output exceeded %d byte safety limit", maxXmtrStdoutBytes)
+		return RunResult{ExitCode: -1}, fmt.Errorf("%w: xmtr JSON output exceeded %d bytes", errOutputLimitExceeded, maxXmtrStdoutBytes)
 	}
 
 	mtr, err := ParseXmtrUpload(stdoutBuf.Bytes(), targetIP, family)

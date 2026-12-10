@@ -6,7 +6,9 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +21,8 @@ import (
 type Server struct {
 	cfg         Config
 	infoResp    model.InfoResponse
+	infoJSON    []byte
+	infoETag    string
 	nodesByID   map[string]NodeConfig
 	provider    NodeProvider
 	aggregator  *StatusAggregator
@@ -92,11 +96,19 @@ func New(cfg Config, opts Options) (*Server, error) {
 		nodesByID[n.ID] = n
 	}
 
+	infoResp := cfg.ToInfoResponse()
+	infoJSON, err := json.Marshal(infoResp)
+	if err != nil {
+		return nil, fmt.Errorf("marshal info response: %w", err)
+	}
+
 	aggregator := NewStatusAggregator(cfg.Nodes, provider, statusTTL, nodeTimeout, logger)
 
 	return &Server{
 		cfg:         cfg,
-		infoResp:    cfg.ToInfoResponse(),
+		infoResp:    infoResp,
+		infoJSON:    infoJSON,
+		infoETag:    model.StrongETag(infoJSON),
 		nodesByID:   nodesByID,
 		provider:    provider,
 		aggregator:  aggregator,
@@ -120,15 +132,31 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/lg/stream", s.handleLGStream)
 	mux.HandleFunc("/api/", s.handleAPINotFound)
 	mux.Handle("/", webui.SPAHandler(s.staticFS))
-	return mux
+	return model.WrapHTTPHandler(
+		mux,
+		s.logger,
+		s.ipExtractor.Extract,
+		func(p string) bool { return p == "/healthz" || !strings.HasPrefix(p, "/api/") },
+	)
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	_ = model.WriteJSON(w, http.StatusOK, model.HealthResponse{Status: "ok"})
 }
 
-func (s *Server) handleInfo(w http.ResponseWriter, _ *http.Request) {
-	if err := model.WriteJSON(w, http.StatusOK, s.infoResp); err != nil {
+func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	w.Header().Set("ETag", s.infoETag)
+	if model.MatchETag(r.Header.Get("If-None-Match"), s.infoETag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	if _, err := w.Write(s.infoJSON); err != nil {
 		s.logger.Error("write info response", "error", err)
 	}
 }
@@ -149,7 +177,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLGRoute(w http.ResponseWriter, r *http.Request) {
 	clientIP := s.ipExtractor.Extract(r)
-	if !s.rateLimiter.Allow(clientIP) {
+	if allowed, retryAfter := s.rateLimiter.AllowStatus(clientIP); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(retryAfter)))
 		model.WriteAPIError(w, http.StatusTooManyRequests, model.ErrCodeRateLimited, "rate limit exceeded; please retry shortly")
 		return
 	}
@@ -174,6 +203,7 @@ func (s *Server) handleLGRoute(w http.ResponseWriter, r *http.Request) {
 
 	release, acquired := s.concurrency.Acquire(node.ID)
 	if !acquired {
+		w.Header().Set("Retry-After", "1")
 		model.WriteAPIError(w, http.StatusTooManyRequests, model.ErrCodeRateLimited, "too many concurrent looking glass queries; please retry shortly")
 		return
 	}
@@ -206,7 +236,8 @@ func (s *Server) handleLGRoute(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLGStream(w http.ResponseWriter, r *http.Request) {
 	clientIP := s.ipExtractor.Extract(r)
-	if !s.rateLimiter.Allow(clientIP) {
+	if allowed, retryAfter := s.rateLimiter.AllowStatus(clientIP); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds(retryAfter)))
 		model.WriteAPIError(w, http.StatusTooManyRequests, model.ErrCodeRateLimited, "rate limit exceeded; please retry shortly")
 		return
 	}
@@ -234,6 +265,7 @@ func (s *Server) handleLGStream(w http.ResponseWriter, r *http.Request) {
 
 	release, acquired := s.concurrency.Acquire(node.ID)
 	if !acquired {
+		w.Header().Set("Retry-After", "1")
 		model.WriteAPIError(w, http.StatusTooManyRequests, model.ErrCodeRateLimited, "too many concurrent looking glass queries; please retry shortly")
 		return
 	}
@@ -254,4 +286,12 @@ func writeTargetError(w http.ResponseWriter, err error) {
 		return
 	}
 	model.WriteAPIError(w, http.StatusBadRequest, model.ErrCodeInvalidTarget, err.Error())
+}
+
+func retryAfterSeconds(d time.Duration) int {
+	secs := int(math.Ceil(d.Seconds()))
+	if secs < 1 {
+		return 1
+	}
+	return secs
 }

@@ -13,6 +13,7 @@ import (
 
 	ipdb "github.com/bird-chinese-community/DN42-IPDB-SDK/go"
 
+	"github.com/XYZ1024-alt/dn42-site/internal/geo"
 	"github.com/XYZ1024-alt/dn42-site/internal/model"
 )
 
@@ -65,7 +66,7 @@ func (e *IPDBEnricher) EnrichMTR(mtr *model.LGStreamMTR) {
 		return
 	}
 
-	e.ensureFreshLocked()
+	e.ensureFresh()
 
 	e.mu.RLock()
 	defer e.mu.RUnlock()
@@ -124,7 +125,7 @@ func resolveBestHostGeo(host *model.LGStreamMTRHost, enriched HostEnrichment, db
 		return enriched.Geo
 	}
 	if host.Hostname != nil {
-		if popGeo := inferGeoFromHostname(*host.Hostname); popGeo != nil {
+		if popGeo := geo.InferFromHostname(*host.Hostname); popGeo != nil {
 			return popGeo
 		}
 	}
@@ -140,8 +141,8 @@ func resolveBestHostGeo(host *model.LGStreamMTRHost, enriched HostEnrichment, db
 	if db != nil && host.ASN != nil {
 		if info, ok := db.LookupASN(*host.ASN); ok && len(info.RegisteredCountries) == 1 {
 			rc := info.RegisteredCountries[0]
-			if geo := lookupCountryCentroid(rc.ISOCode, rc.Names["en"]); geo != nil {
-				return geo
+			if pt := geo.LookupCountryCentroid(rc.ISOCode, rc.Names["en"]); pt != nil {
+				return pt
 			}
 		}
 	}
@@ -165,7 +166,7 @@ func (e *IPDBEnricher) Close() error {
 	return err
 }
 
-func (e *IPDBEnricher) ensureFreshLocked() {
+func (e *IPDBEnricher) ensureFresh() {
 	watchPath, mtime, exists := e.statActivePointer()
 
 	// Fast path: check under read lock if already loaded and unchanged.
@@ -393,7 +394,7 @@ func extractCountryGeo(data ipdb.Record, field string) *model.GeoPoint {
 			enName = strings.TrimSpace(en)
 		}
 	}
-	return lookupCountryCentroid(iso, enName)
+	return geo.LookupCountryCentroid(iso, enName)
 }
 
 func extractGeoPoint(data ipdb.Record) *model.GeoPoint {

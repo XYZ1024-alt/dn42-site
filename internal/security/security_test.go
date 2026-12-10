@@ -3,6 +3,7 @@ package security
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -189,5 +190,101 @@ func TestRateLimiterAndConcurrencyLimiter(t *testing.T) {
 	rel3()
 	if _, ok := cl.Acquire("us-sjc"); !ok {
 		t.Fatalf("expected acquire to succeed after release")
+	}
+}
+
+func TestRateLimiter_IPv6PrefixNormalizationAndRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	rl := NewRateLimiter(30, 2) // 0.5 req/sec -> 2s per token, burst 2
+	rl.nowFn = func() time.Time { return now }
+
+	// Two different suffixes within the same /64 must share the same rate-limit bucket.
+	if ok, retry := rl.AllowStatus("2001:db8:abcd:1::1"); !ok || retry != 0 {
+		t.Fatalf("1st IPv6 request = (%v, %v), want (true, 0)", ok, retry)
+	}
+	if ok, retry := rl.AllowStatus("2001:db8:abcd:1::dead:beef"); !ok || retry != 0 {
+		t.Fatalf("2nd IPv6 request = (%v, %v), want (true, 0)", ok, retry)
+	}
+	ok, retry := rl.AllowStatus("2001:db8:abcd:1:ffff::9")
+	if ok {
+		t.Fatalf("3rd request from same IPv6 /64 should be rate limited")
+	}
+	if retry < 1900*time.Millisecond || retry > 2100*time.Millisecond {
+		t.Errorf("retryAfter = %v, want ~2s", retry)
+	}
+
+	// A different /64 must have its own independent bucket.
+	if ok, _ := rl.AllowStatus("2001:db8:abcd:2::1"); !ok {
+		t.Fatalf("different IPv6 /64 should be allowed")
+	}
+
+	// IPv4-mapped IPv6 normalizes to canonical IPv4 single-IP key.
+	if !rl.Allow("::ffff:198.51.100.7") || !rl.Allow("198.51.100.7") {
+		t.Fatalf("expected IPv4-mapped IPv6 and IPv4 to share burst of 2")
+	}
+	if rl.Allow("198.51.100.7") {
+		t.Fatalf("expected 3rd IPv4 request to be rate limited")
+	}
+}
+
+func TestRateLimiter_MaxBucketsEviction(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	rl := NewRateLimiter(60, 1)
+	rl.maxBuckets = 3
+	rl.staleTimeout = 5 * time.Minute
+	rl.nowFn = func() time.Time { return now }
+
+	rl.Allow("198.51.100.1") // t=0 (oldest)
+	now = now.Add(time.Minute)
+	rl.Allow("198.51.100.2") // t=1m
+	now = now.Add(time.Minute)
+	rl.Allow("198.51.100.3") // t=2m
+
+	// Adding a 4th non-expired IP must evict the oldest lastSeen bucket (198.51.100.1).
+	now = now.Add(time.Minute)
+	rl.Allow("198.51.100.4") // t=3m
+	if len(rl.buckets) != 3 {
+		t.Fatalf("len(buckets) = %d, want 3", len(rl.buckets))
+	}
+	if _, exists := rl.buckets["198.51.100.1"]; exists {
+		t.Errorf("expected oldest bucket 198.51.100.1 to be evicted")
+	}
+
+	// Advance past staleTimeout for older entries, refresh one, and verify expired entries are purged first.
+	now = now.Add(4 * time.Minute) // t=7m: .2 (1m) expired; .3 (2m) right at 5m; .4 (3m) fresh
+	rl.Allow("198.51.100.4")       // refresh .4 to t=7m
+	now = now.Add(2 * time.Minute) // t=9m: .2 and .3 expired, .4 fresh
+	for i := 10; i < 15; i++ {
+		rl.Allow(fmt.Sprintf("203.0.113.%d", i))
+		if len(rl.buckets) > rl.maxBuckets {
+			t.Fatalf("bucket count %d exceeded maxBuckets %d", len(rl.buckets), rl.maxBuckets)
+		}
+	}
+}
+
+func TestValidateAuthToken(t *testing.T) {
+	valid := []string{
+		"a1b2c3d4e5f6g7h8",
+		"super-secret-production-token-2026",
+	}
+	for _, tok := range valid {
+		if err := ValidateAuthToken(tok); err != nil {
+			t.Errorf("ValidateAuthToken(%q) unexpected error: %v", tok, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"short-token",
+		"123456789012345", // 15 chars
+		"CHANGE_ME_STRONG_TOKEN",
+		"prefix_change_me_suffix_12345",
+		"Change_Me_1234567890",
+	}
+	for _, tok := range invalid {
+		if err := ValidateAuthToken(tok); err == nil {
+			t.Errorf("ValidateAuthToken(%q) succeeded, want error", tok)
+		}
 	}
 }

@@ -1,12 +1,17 @@
 package server
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/XYZ1024-alt/dn42-site/internal/geo"
 	"github.com/XYZ1024-alt/dn42-site/internal/model"
+	"github.com/XYZ1024-alt/dn42-site/internal/security"
 	"gopkg.in/yaml.v3"
 )
 
@@ -100,31 +105,10 @@ func (n NodeConfig) OriginGeo() *model.GeoPoint {
 	cc := strings.ToUpper(strings.TrimSpace(n.CountryCode))
 	return &model.GeoPoint{
 		City:        city,
-		Country:     countryNameForCode(cc),
+		Country:     geo.CountryName(cc),
 		CountryCode: cc,
 		Latitude:    lat,
 		Longitude:   lon,
-	}
-}
-
-func countryNameForCode(code string) string {
-	switch code {
-	case "US":
-		return "United States"
-	case "HK":
-		return "Hong Kong"
-	case "JP":
-		return "Japan"
-	case "SG":
-		return "Singapore"
-	case "DE":
-		return "Germany"
-	case "NL":
-		return "Netherlands"
-	case "GB":
-		return "United Kingdom"
-	default:
-		return code
 	}
 }
 
@@ -225,7 +209,9 @@ func LoadConfig(path string, mockFlag bool) (Config, error) {
 		cfg.TrustedProxies = nil
 		cfg.Network.Contacts = nil
 		cfg.Nodes = nil
-		if err := yaml.Unmarshal(data, &cfg); err != nil {
+		dec := yaml.NewDecoder(bytes.NewReader(data))
+		dec.KnownFields(true)
+		if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
 			return Config{}, fmt.Errorf("parse server config %q: %w", path, err)
 		}
 	}
@@ -306,8 +292,8 @@ func (c *Config) Validate() error {
 			if n.AgentURL == "" {
 				return fmt.Errorf("server config: node %q requires agent_url when mock is false", n.ID)
 			}
-			if strings.TrimSpace(n.AgentToken) == "" {
-				return fmt.Errorf("server config: node %q requires agent_token (or %s) when mock is false", n.ID, nodeTokenEnvKey(n.ID))
+			if err := security.ValidateAuthToken(n.AgentToken); err != nil {
+				return fmt.Errorf("server config: node %q invalid agent_token (or %s) when mock is false: %w", n.ID, nodeTokenEnvKey(n.ID), err)
 			}
 		}
 	}

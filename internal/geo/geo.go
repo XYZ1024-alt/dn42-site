@@ -1,4 +1,4 @@
-package agent
+package geo
 
 import (
 	"strings"
@@ -14,9 +14,8 @@ type geoRef struct {
 	lon         float64
 }
 
-// countryCentroids provides representative coordinates for ISO-3166 alpha-2 codes
-// observed in DN42-IPDB when an IP prefix carries country/registered_country metadata
-// without fine-grained city coordinates.
+// countryCentroids provides representative coordinates and canonical English names
+// for ISO-3166 alpha-2 country/region codes used across DN42 nodes and IPDB lookups.
 var countryCentroids = map[string]geoRef{
 	"AE": {country: "United Arab Emirates", countryCode: "AE", lat: 25.2048, lon: 55.2708},
 	"AO": {country: "Angola", countryCode: "AO", lat: -8.8390, lon: 13.2894},
@@ -210,8 +209,21 @@ func (g geoRef) toGeoPoint(overrideCountry string) *model.GeoPoint {
 	}
 }
 
-// lookupCountryCentroid maps an ISO-3166 alpha-2 code to a representative GeoPoint.
-func lookupCountryCentroid(isoCode, countryName string) *model.GeoPoint {
+// CountryName returns the canonical English country/region name for an ISO-3166 alpha-2 code.
+// Unknown non-empty codes fall back to the normalized uppercase code.
+func CountryName(isoCode string) string {
+	code := strings.ToUpper(strings.TrimSpace(isoCode))
+	if code == "" {
+		return ""
+	}
+	if ref, ok := countryCentroids[code]; ok {
+		return ref.country
+	}
+	return code
+}
+
+// LookupCountryCentroid maps an ISO-3166 alpha-2 code to a representative GeoPoint.
+func LookupCountryCentroid(isoCode, overrideName string) *model.GeoPoint {
 	code := strings.ToUpper(strings.TrimSpace(isoCode))
 	if code == "" {
 		return nil
@@ -220,13 +232,13 @@ func lookupCountryCentroid(isoCode, countryName string) *model.GeoPoint {
 	if !ok {
 		return nil
 	}
-	return ref.toGeoPoint(countryName)
+	return ref.toGeoPoint(overrideName)
 }
 
-// inferGeoFromHostname extracts a city-level GeoPoint when the leading label of a
+// InferFromHostname extracts a city-level GeoPoint when the leading label of a
 // router PTR hostname contains a standard PoP/IATA code (e.g. `fra1.burble.dn42`,
 // `us-sjc.xyz1024.dn42`, `edge-hkg01.example.dn42`).
-func inferGeoFromHostname(hostname string) *model.GeoPoint {
+func InferFromHostname(hostname string) *model.GeoPoint {
 	host := strings.ToLower(strings.Trim(strings.TrimSpace(hostname), "."))
 	if host == "" {
 		return nil

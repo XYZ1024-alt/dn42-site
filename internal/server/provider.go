@@ -18,6 +18,11 @@ import (
 	"github.com/XYZ1024-alt/dn42-site/internal/security"
 )
 
+const (
+	maxSSEScannerBytes          = 4*1024*1024 + 64*1024
+	defaultSSEKeepaliveInterval = 5 * time.Second
+)
+
 // PreStreamError describes an error encountered before SSE response headers are sent.
 type PreStreamError struct {
 	HTTPStatus int
@@ -38,8 +43,9 @@ type NodeProvider interface {
 
 // HTTPNodeProvider communicates with remote dn42-agent instances over HTTP.
 type HTTPNodeProvider struct {
-	apiClient    *http.Client
-	streamClient *http.Client
+	apiClient            *http.Client
+	streamClient         *http.Client
+	sseKeepaliveInterval time.Duration
 }
 
 // NewHTTPNodeProvider constructs an HTTPNodeProvider with separate timeouts for RPC vs SSE streams.
@@ -74,6 +80,7 @@ func NewHTTPNodeProvider(nodeTimeout time.Duration) *HTTPNodeProvider {
 			Transport: streamTransport,
 			Timeout:   0, // Never impose total body timeout on SSE streams; request ctx controls lifetime.
 		},
+		sseKeepaliveInterval: defaultSSEKeepaliveInterval,
 	}
 }
 
@@ -204,23 +211,24 @@ func (p *HTTPNodeProvider) StreamLG(ctx context.Context, node NodeConfig, tool s
 		}
 	}
 
-	proxySSEStream(ctx, resp.Body, sse, node, resolved)
+	proxySSEStream(ctx, resp.Body, sse, node, resolved, p.sseKeepaliveInterval)
 	return nil
 }
 
-func proxySSEStream(ctx context.Context, src io.Reader, sse *model.SSEWriter, node NodeConfig, resolved security.ResolvedTarget) {
+func proxySSEStream(ctx context.Context, src io.Reader, sse *model.SSEWriter, node NodeConfig, resolved security.ResolvedTarget, keepaliveInterval time.Duration) {
 	nodeID := node.ID
-	scanner := bufio.NewScanner(src)
-	scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
+	if keepaliveInterval <= 0 {
+		keepaliveInterval = defaultSSEKeepaliveInterval
+	}
 
 	var eventName string
 	var dataLines []string
 	terminalSent := false
 
-	flushEvent := func() bool {
+	flushEvent := func() (sent bool, ok bool) {
 		if len(dataLines) == 0 {
 			eventName = ""
-			return true
+			return false, true
 		}
 		if eventName == "" {
 			eventName = "message"
@@ -238,9 +246,9 @@ func proxySSEStream(ctx context.Context, src io.Reader, sse *model.SSEWriter, no
 				meta.ResolvedIP = resolved.ResolvedIP
 				meta.Family = resolved.Family
 				if err := sse.SendEvent("meta", meta); err != nil {
-					return false
+					return false, false
 				}
-				return true
+				return true, true
 			}
 		}
 
@@ -268,9 +276,9 @@ func proxySSEStream(ctx context.Context, src io.Reader, sse *model.SSEWriter, no
 					}
 				}
 				if err := sse.SendEvent("mtr", mtr); err != nil {
-					return false
+					return false, false
 				}
-				return true
+				return true, true
 			}
 		}
 
@@ -278,38 +286,96 @@ func proxySSEStream(ctx context.Context, src io.Reader, sse *model.SSEWriter, no
 			terminalSent = true
 		}
 		if err := sse.SendRawEvent(ev, rawData); err != nil {
-			return false
+			return false, false
 		}
-		return true
+		return true, true
 	}
 
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if line == "" {
-			if !flushEvent() {
+	type scanItem struct {
+		line string
+		err  error
+	}
+	lineCh := make(chan scanItem, 32)
+	stopRead := make(chan struct{})
+	defer close(stopRead)
+
+	go func() {
+		defer close(lineCh)
+		scanner := bufio.NewScanner(src)
+		scanner.Buffer(make([]byte, 0, 16*1024), maxSSEScannerBytes)
+		for scanner.Scan() {
+			select {
+			case lineCh <- scanItem{line: strings.TrimRight(scanner.Text(), "\r")}:
+			case <-stopRead:
 				return
 			}
-			continue
 		}
-		if strings.HasPrefix(line, ":") {
-			continue
+		if err := scanner.Err(); err != nil {
+			select {
+			case lineCh <- scanItem{err: err}:
+			case <-stopRead:
+			}
 		}
-		if strings.HasPrefix(line, "event:") {
-			eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-			continue
-		}
-		if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+	}()
+
+	idleTimer := time.NewTimer(keepaliveInterval)
+	defer idleTimer.Stop()
+
+	var scanErr error
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-idleTimer.C:
+			if err := sse.SendComment("keepalive"); err != nil {
+				return
+			}
+			idleTimer.Reset(keepaliveInterval)
+		case item, ok := <-lineCh:
+			if !ok {
+				goto finish
+			}
+			if item.err != nil {
+				scanErr = item.err
+				continue
+			}
+			line := item.line
+			if line == "" {
+				sent, ok := flushEvent()
+				if !ok {
+					return
+				}
+				if sent {
+					idleTimer.Reset(keepaliveInterval)
+				}
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			if strings.HasPrefix(line, "event:") {
+				eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+				continue
+			}
+			if strings.HasPrefix(line, "data:") {
+				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			}
 		}
 	}
+
+finish:
 	if len(dataLines) > 0 {
-		_ = flushEvent()
+		_, _ = flushEvent()
 	}
 
 	if !terminalSent && ctx.Err() == nil {
 		msg := "upstream node stream closed unexpectedly"
-		if err := scanner.Err(); err != nil {
-			msg = fmt.Sprintf("upstream stream read error: %v", err)
+		if scanErr != nil {
+			if errors.Is(scanErr, bufio.ErrTooLong) {
+				msg = "upstream stream event exceeded maximum buffer size"
+			} else {
+				msg = "upstream stream read failed"
+			}
 		}
 		_ = sse.SendEvent("error", model.APIErrorDetail{
 			Code:    model.ErrCodeUpstreamError,
