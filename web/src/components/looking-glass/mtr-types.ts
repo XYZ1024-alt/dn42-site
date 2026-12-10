@@ -21,6 +21,7 @@ export interface MtrNodeRunState {
   readonly result: LgStreamMtr | null;
   readonly done: LgStreamDone | null;
   readonly error: ApiClientError | null;
+  readonly startedAtMs: number;
   readonly elapsedMs: number;
 }
 

@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type KeyboardEvent } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -478,6 +478,7 @@ export function MtrResultView({
                         return (
                           <TableRow
                             key={`hop-${hop.ttl}-${host.ip}-${idx}`}
+                            tabIndex={hasGeo ? 0 : undefined}
                             onMouseEnter={
                               hasGeo ? () => onHoverTtl?.(hop.ttl) : undefined
                             }
@@ -487,8 +488,24 @@ export function MtrResultView({
                             onClick={
                               hasGeo ? () => onSelectTtl?.(hop.ttl) : undefined
                             }
+                            onKeyDown={
+                              hasGeo
+                                ? (
+                                    event: KeyboardEvent<HTMLTableRowElement>,
+                                  ) => {
+                                    if (
+                                      event.key === "Enter" ||
+                                      event.key === " "
+                                    ) {
+                                      event.preventDefault();
+                                      onSelectTtl?.(hop.ttl);
+                                    }
+                                  }
+                                : undefined
+                            }
                             className={cn(
-                              hasGeo && "cursor-pointer",
+                              hasGeo &&
+                                "cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60",
                               !isPrimaryRow &&
                                 "border-t-0 bg-muted/15 hover:bg-muted/25",
                               isHighlighted &&

@@ -6,6 +6,7 @@ import {
   type MtrNodeRunState,
 } from "@/components/looking-glass/mtr-types";
 import { useLocale } from "@/context/use-locale";
+import { useLiveNow } from "@/hooks/use-live-now";
 import { formatDurationMs } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -52,11 +53,14 @@ function usePrefersReducedMotion(): boolean {
   return reduced;
 }
 
-function computeRunProgressPct(run: MtrNodeRunState): number {
+function computeRunProgressPct(
+  run: MtrNodeRunState,
+  liveElapsedMs: number,
+): number {
   if (run.result !== null || run.phase === "completed") {
     return 100;
   }
-  const elapsed = Math.max(run.elapsedMs, run.progress?.elapsedMs ?? 0);
+  const elapsed = Math.max(liveElapsedMs, run.progress?.elapsedMs ?? 0);
   const limit = Math.max(run.progress?.timeLimitMs ?? 15_000, 1_500);
   const ratio = Math.min(1, elapsed / limit);
 
@@ -92,6 +96,7 @@ export function MtrLivePanel({ runs, nodeOrder }: MtrLivePanelProps) {
   const [frameIndex, setFrameIndex] = useState(0);
 
   const anyRunning = runs.some((run) => run.phase === "running");
+  const liveNowMs = useLiveNow(anyRunning, 100);
 
   useEffect(() => {
     if (!anyRunning || reducedMotion) {
@@ -222,19 +227,27 @@ export function MtrLivePanel({ runs, nodeOrder }: MtrLivePanelProps) {
         {runs.map((run) => {
           const paletteIndex = Math.max(0, nodeOrder.indexOf(run.nodeId));
           const palette = getRoutePalette(paletteIndex);
-          const pct = computeRunProgressPct(run);
           const isComplete = run.phase === "completed" || run.result !== null;
           const isFailed = run.phase === "failed";
           const isStopped = run.phase === "stopped";
           const isRunning = run.phase === "running";
+          const liveElapsedMs = isRunning
+            ? Math.max(
+                run.elapsedMs,
+                run.progress?.elapsedMs ?? 0,
+                liveNowMs > 0 ? liveNowMs - run.startedAtMs : 0,
+              )
+            : run.elapsedMs;
+          const pct = computeRunProgressPct(run, liveElapsedMs);
           const familyTag =
             run.result?.family ?? run.meta?.family ?? undefined;
           const protocolTag = run.result?.protocol ?? "icmp";
           const shownDuration =
             run.result?.durationMs ??
             run.done?.durationMs ??
-            run.progress?.elapsedMs ??
-            run.elapsedMs;
+            (isRunning
+              ? liveElapsedMs
+              : Math.max(run.elapsedMs, run.progress?.elapsedMs ?? 0));
 
           return (
             <div
