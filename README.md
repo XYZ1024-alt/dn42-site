@@ -71,8 +71,9 @@ Multi-node DN42 network portal, live BGP telemetry dashboard, peering guide, and
 ├── scripts/
 │   ├── build.ps1               # Build SPA, sync into internal/webui/dist, compile Go binaries
 │   ├── deploy.ps1              # Windows PowerShell deploy script (uses Windows OpenSSH)
-│   └── deploy.sh               # Linux/macOS/WSL2 deploy script
-└── .github/workflows/ci.yml    # GitHub Actions CI (frontend checks + Go tests + linux/amd64 build)
+│   ├── deploy.sh               # Linux/macOS/WSL2 deploy script
+│   └── remote-install.sh       # Shared remote installer (atomic swap, health checks, rollback)
+└── .github/workflows/ci.yml    # GitHub Actions CI (frontend checks/tests + Go tests + linux/amd64 build)
 ```
 
 ## Local Development (Mock Mode)
@@ -106,11 +107,12 @@ pwsh ./scripts/build.ps1 -Native
 # Frontend
 pnpm --dir web typecheck
 pnpm --dir web lint
+pnpm --dir web test
 pnpm --dir web build
 
 # Backend
 go vet ./...
-go test ./...
+go test -race ./...
 ```
 
 ## Configuration
@@ -119,6 +121,8 @@ go test ./...
 
 - `dn42-server [-config path] [-listen addr] [--mock] [-version]`
 - `dn42-agent [-config path] [-listen addr] [-version]`
+
+Release builds (`scripts/build.ps1`, `scripts/deploy.sh`, and GitHub Actions CI) embed the Git version tag/SHA into `main.version` so `-version` reports the exact build revision.
 
 ### Config Files & Secret Management
 
@@ -246,7 +250,9 @@ ls -la /var/cache/dn42-agent/xmtr/dn42-ipdb
 
 ## Routine Deployment
 
-After initial bootstrap, deploy updates with a single command. Routine runs build fresh `linux/amd64` binaries, perform an atomic binary swap in `/usr/local/bin`, reload and restart systemd units, verify `/healthz`, and **never overwrite** existing `/etc/dn42-site/*.yaml` files. Pass `-InstallXmtr` / `--install-xmtr` whenever you want to upgrade `xmtr` to the latest (or pinned) release.
+After initial bootstrap, deploy updates with a single command. Routine runs build version-stamped `linux/amd64` binaries, upload the shared `scripts/remote-install.sh` installer, back up existing `/usr/local/bin/dn42-{agent,server}` binaries to `.prev` before performing atomic swaps, reload and restart hardened systemd units, verify `/healthz`, and **never overwrite** existing `/etc/dn42-site/*.yaml` files (newly initialized templates are installed with mode `0640`, owner `root:dn42portal`).
+
+If a service fails to restart or fails its `/healthz` check, `scripts/remote-install.sh` automatically restores the `.prev` binary, restarts the previous service version, logs the rollback status, and exits with a non-zero status code. Pass `-InstallXmtr` / `--install-xmtr` whenever you want to upgrade `xmtr` to the latest (or pinned) release.
 
 ```powershell
 # Windows (PowerShell)

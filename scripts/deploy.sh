@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Deploy XYZ1024 DN42 binaries, systemd units, and optional xmtr runtime to skyhk and/or dn42.
+# Deploy XYZ1024 DN42 binaries, systemd units, and optional xmtr runtime to skyhk and/or dn42
+# via the shared scripts/remote-install.sh installer (with .prev backup and automatic rollback).
 # Works on Linux, macOS, and WSL2 (auto-detects Windows OpenSSH under WSL2 for 1Password agent support).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -118,6 +119,17 @@ local_path_for_scp() {
     fi
 }
 
+resolve_build_version() {
+    local ver=""
+    if command -v git >/dev/null 2>&1; then
+        ver="$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null || true)"
+    fi
+    if [ -z "$ver" ]; then
+        ver="dev"
+    fi
+    printf '%s' "$ver"
+}
+
 build_all() {
     local web_dir="${REPO_ROOT}/web"
     local embed_dir="${REPO_ROOT}/internal/webui/dist"
@@ -148,13 +160,18 @@ build_all() {
     find "$embed_dir" -mindepth 1 -maxdepth 1 ! -name '.gitkeep' -exec rm -rf {} +
     cp -R "${web_dir}/dist/." "$embed_dir/"
 
+    local version
+    version="$(resolve_build_version)"
+    local ldflags="-s -w -X main.version=${version}"
+    echo "==> Using build version: ${version}"
+
     mkdir -p "$dist_dir"
     echo "==> Cross-compiling dn42-server (linux/amd64)"
     (
         cd "$REPO_ROOT"
-        CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "${dist_dir}/dn42-server-linux-amd64" ./cmd/server
+        CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$ldflags" -o "${dist_dir}/dn42-server-linux-amd64" ./cmd/server
         echo "==> Cross-compiling dn42-agent (linux/amd64)"
-        CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "${dist_dir}/dn42-agent-linux-amd64" ./cmd/agent
+        CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="$ldflags" -o "${dist_dir}/dn42-agent-linux-amd64" ./cmd/agent
     )
 }
 
@@ -175,6 +192,7 @@ deploy_node() {
     local role="$1"
     local host="$2"
 
+    local remote_script="${SCRIPT_DIR}/remote-install.sh"
     local server_bin="${REPO_ROOT}/dist/dn42-server-linux-amd64"
     local agent_bin="${REPO_ROOT}/dist/dn42-agent-linux-amd64"
     local server_unit="${REPO_ROOT}/deploy/systemd/dn42-server.service"
@@ -187,6 +205,7 @@ deploy_node() {
     echo ""
     echo "==> Deploying [${role}] to ${host}"
 
+    require_file "$remote_script"
     require_file "$agent_bin"
     require_file "$agent_unit"
     require_file "$ipdb_service_unit"
@@ -204,13 +223,10 @@ deploy_node() {
 
     local stage_dir
     stage_dir="$("$SSH_BIN" -T "$host" 'mktemp -d /tmp/dn42-deploy.XXXXXX' | tail -n 1 | tr -d '\r\n')"
-    case "$stage_dir" in
-        /tmp/dn42-deploy.*) ;;
-        *)
-            echo "Failed to create valid remote staging directory on ${host} (got: '${stage_dir}')" >&2
-            exit 1
-            ;;
-    esac
+    if ! printf '%s' "$stage_dir" | grep -Eq '^/tmp/dn42-deploy\.[A-Za-z0-9]+$'; then
+        echo "Failed to create valid remote staging directory on ${host} (got: '${stage_dir}')" >&2
+        exit 1
+    fi
 
     echo "    Uploading artifacts to ${host}:${stage_dir}"
     upload_file "$agent_bin" "${host}:${stage_dir}/dn42-agent"
@@ -229,200 +245,24 @@ deploy_node() {
         upload_file "$agent_cfg" "${host}:${stage_dir}/agent.yaml"
     fi
 
-    "$SSH_BIN" -T "$host" "bash -s -- '${stage_dir}' '${role}' '${INIT_CONFIG}' '${INSTALL_XMTR}' '${XMTR_VERSION}'" <<'REMOTE_EOF'
-set -euo pipefail
-
-STAGE_DIR="$1"
-ROLE="$2"
-INIT_CONFIG="$3"
-INSTALL_XMTR="$4"
-XMTR_VERSION="$5"
-
-cleanup() {
-    case "$STAGE_DIR" in
-        /tmp/dn42-deploy.*)
-            rm -rf -- "$STAGE_DIR"
-            ;;
-    esac
-}
-trap cleanup EXIT
-
-SUDO=""
-if [ "$(id -u)" -ne 0 ]; then
-    SUDO="sudo"
-fi
-
-check_health() {
-    local name="$1"
-    local url="$2"
-    local attempts=15
-    local i=1
-    while [ "$i" -le "$attempts" ]; do
-        if command -v curl >/dev/null 2>&1; then
-            if curl -fsS --max-time 2 "$url" >/dev/null 2>&1; then
-                echo "[ok] $name healthy ($url)"
-                return 0
-            fi
-        elif command -v wget >/dev/null 2>&1; then
-            if wget -qO- --timeout=2 "$url" >/dev/null 2>&1; then
-                echo "[ok] $name healthy ($url)"
-                return 0
-            fi
-        else
-            echo "[warn] Neither curl nor wget found; skipping HTTP health check for $url"
-            return 0
+    local upload_script="$remote_script"
+    local tmp_script=""
+    if grep -q $'\r' "$remote_script" 2>/dev/null; then
+        tmp_script="$(mktemp)"
+        tr -d '\r' < "$remote_script" > "$tmp_script"
+        upload_script="$tmp_script"
+    fi
+    if ! upload_file "$upload_script" "${host}:${stage_dir}/remote-install.sh"; then
+        if [ -n "$tmp_script" ]; then
+            rm -f -- "$tmp_script"
         fi
-        sleep 1
-        i=$((i + 1))
-    done
-
-    echo "[error] $name health check failed ($url) after ${attempts}s" >&2
-    $SUDO journalctl -u "$name" -n 30 --no-pager >&2 || true
-    return 1
-}
-
-install_config_if_requested() {
-    local src="$1"
-    local dst="$2"
-    if [ "$INIT_CONFIG" != "1" ]; then
-        return 0
-    fi
-    if [ -f "$dst" ]; then
-        local backup="${dst}.bak.$(date -u +%Y%m%dT%H%M%SZ)"
-        $SUDO cp -a "$dst" "$backup"
-        echo "[backup] Existing $dst saved to $backup"
-    fi
-    $SUDO install -m 0600 -o dn42portal -g dn42portal "$src" "$dst"
-    echo "[config] Installed template to $dst — edit placeholder tokens before production use!"
-}
-
-install_xmtr_release() {
-    local arch
-    arch="$(uname -m)"
-    if [ "$arch" != "x86_64" ]; then
-        echo "[error] Unsupported host architecture '$arch' (expected x86_64 for xmtr-x86_64-unknown-linux-musl)." >&2
         return 1
     fi
-
-    for tool in curl tar sha256sum awk; do
-        if ! command -v "$tool" >/dev/null 2>&1; then
-            echo "[error] Required tool '$tool' not found on host; cannot install xmtr." >&2
-            return 1
-        fi
-    done
-
-    local tag="$XMTR_VERSION"
-    if [ "$tag" = "latest" ]; then
-        local effective_url
-        effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' 'https://github.com/Alice39s/xmtr/releases/latest')"
-        tag="${effective_url##*/}"
-    else
-        case "$tag" in
-            v*) ;;
-            *) tag="v${tag}" ;;
-        esac
+    if [ -n "$tmp_script" ]; then
+        rm -f -- "$tmp_script"
     fi
 
-    if [ -z "$tag" ] || [ "$tag" = "latest" ]; then
-        echo "[error] Failed to resolve Alice39s/xmtr release tag." >&2
-        return 1
-    fi
-
-    local asset="xmtr-x86_64-unknown-linux-musl.tar.gz"
-    local base_url="https://github.com/Alice39s/xmtr/releases/download/${tag}"
-    local xmtr_dir="$STAGE_DIR/xmtr"
-    mkdir -p "$xmtr_dir"
-
-    echo "[xmtr] Downloading Alice39s/xmtr ${tag} (${asset}) and SHA256SUMS"
-    curl -fsSL -o "${xmtr_dir}/${asset}" "${base_url}/${asset}"
-    curl -fsSL -o "${xmtr_dir}/SHA256SUMS" "${base_url}/SHA256SUMS"
-
-    (
-        cd "$xmtr_dir"
-        local expected
-        expected="$(awk -v f="$asset" '$2 == f || $2 == ("*" f) { print $1 "  " f; exit }' SHA256SUMS)"
-        if [ -z "$expected" ]; then
-            echo "[error] ${asset} checksum entry missing in SHA256SUMS for ${tag}" >&2
-            exit 1
-        fi
-        printf '%s\n' "$expected" | sha256sum -c -
-    )
-
-    tar -xzf "${xmtr_dir}/${asset}" -C "$xmtr_dir" ./xmtr
-    $SUDO install -m 0755 -o root -g root "${xmtr_dir}/xmtr" /usr/local/bin/xmtr.new
-    $SUDO mv -f /usr/local/bin/xmtr.new /usr/local/bin/xmtr
-    echo "[ok] Installed /usr/local/bin/xmtr ($(DO_NOT_TRACK=1 /usr/local/bin/xmtr --version 2>/dev/null || printf '%s' "$tag"))"
-}
-
-if ! id -u dn42portal >/dev/null 2>&1; then
-    $SUDO useradd --system --no-create-home --shell /usr/sbin/nologin dn42portal
-    echo "[init] Created system user dn42portal"
-fi
-if getent group bird >/dev/null 2>&1; then
-    $SUDO usermod -aG bird dn42portal || true
-fi
-$SUDO install -d -m 0750 -o root -g dn42portal /etc/dn42-site
-
-if [ "$INSTALL_XMTR" = "1" ]; then
-    install_xmtr_release
-fi
-
-$SUDO install -m 0755 -o root -g root "$STAGE_DIR/dn42-agent" /usr/local/bin/dn42-agent.new
-$SUDO mv -f /usr/local/bin/dn42-agent.new /usr/local/bin/dn42-agent
-$SUDO install -m 0644 -o root -g root "$STAGE_DIR/dn42-agent.service" /etc/systemd/system/dn42-agent.service
-$SUDO install -m 0644 -o root -g root "$STAGE_DIR/dn42-xmtr-ipdb.service" /etc/systemd/system/dn42-xmtr-ipdb.service
-$SUDO install -m 0644 -o root -g root "$STAGE_DIR/dn42-xmtr-ipdb.timer" /etc/systemd/system/dn42-xmtr-ipdb.timer
-install_config_if_requested "$STAGE_DIR/agent.yaml" /etc/dn42-site/agent.yaml
-
-if [ "$ROLE" = "skyhk" ]; then
-    $SUDO install -m 0755 -o root -g root "$STAGE_DIR/dn42-server" /usr/local/bin/dn42-server.new
-    $SUDO mv -f /usr/local/bin/dn42-server.new /usr/local/bin/dn42-server
-    $SUDO install -m 0644 -o root -g root "$STAGE_DIR/dn42-server.service" /etc/systemd/system/dn42-server.service
-    install_config_if_requested "$STAGE_DIR/server.yaml" /etc/dn42-site/server.yaml
-fi
-
-$SUDO systemctl daemon-reload
-
-if [ -x /usr/local/bin/xmtr ]; then
-    $SUDO systemctl enable --now dn42-xmtr-ipdb.timer >/dev/null
-    if [ "$INSTALL_XMTR" = "1" ] || [ ! -d /var/cache/dn42-agent/xmtr/dn42-ipdb ]; then
-        echo "[xmtr] Refreshing DN42 IPDB cache via dn42-xmtr-ipdb.service..."
-        $SUDO systemctl start dn42-xmtr-ipdb.service
-        echo "[ok] DN42 IPDB cache refreshed under /var/cache/dn42-agent/xmtr/dn42-ipdb"
-    fi
-else
-    echo "[warn] /usr/local/bin/xmtr not found. Re-run with --install-xmtr (or -InstallXmtr) to install xmtr and enable daily DN42 IPDB refreshes."
-fi
-
-missing_cfg=0
-if [ ! -f /etc/dn42-site/agent.yaml ]; then
-    echo "[error] Missing /etc/dn42-site/agent.yaml. Re-run with --init-config or create it manually." >&2
-    missing_cfg=1
-fi
-if [ "$ROLE" = "skyhk" ] && [ ! -f /etc/dn42-site/server.yaml ]; then
-    echo "[error] Missing /etc/dn42-site/server.yaml. Re-run with --init-config or create it manually." >&2
-    missing_cfg=1
-fi
-if [ "$missing_cfg" -ne 0 ]; then
-    exit 1
-fi
-
-$SUDO systemctl enable dn42-agent.service >/dev/null
-$SUDO systemctl restart dn42-agent.service
-
-if [ "$ROLE" = "skyhk" ]; then
-    check_health dn42-agent "http://127.0.0.1:9367/healthz"
-    $SUDO systemctl enable dn42-server.service >/dev/null
-    $SUDO systemctl restart dn42-server.service
-    check_health dn42-server "http://127.0.0.1:8080/healthz"
-else
-    check_health dn42-agent "http://172.20.17.65:9367/healthz"
-fi
-
-if $SUDO grep -q 'CHANGE_ME' /etc/dn42-site/*.yaml 2>/dev/null; then
-    echo "[warn] Placeholder token (CHANGE_ME) detected in /etc/dn42-site/*.yaml. Generate secrets with 'openssl rand -hex 32' and restart services."
-fi
-REMOTE_EOF
+    "$SSH_BIN" -T "$host" "bash '${stage_dir}/remote-install.sh' '${stage_dir}' '${role}' '${INIT_CONFIG}' '${INSTALL_XMTR}' '${XMTR_VERSION}'"
 
     echo "==> [${role}] deployment finished cleanly."
 }

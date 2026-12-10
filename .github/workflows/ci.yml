@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   frontend:
-    name: Frontend (typecheck, lint, build)
+    name: Frontend (typecheck, lint, test, build)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -46,6 +46,10 @@ jobs:
       - name: Lint
         working-directory: web
         run: pnpm lint
+
+      - name: Test
+        working-directory: web
+        run: pnpm test
 
       - name: Build SPA
         working-directory: web
@@ -96,9 +100,22 @@ jobs:
           GOOS: linux
           GOARCH: amd64
         run: |
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="$(git describe --tags --always --dirty 2>/dev/null || true)"
+            if [ -z "$VERSION" ]; then
+              if [ -n "${GITHUB_SHA:-}" ]; then
+                VERSION="${GITHUB_SHA::7}"
+              else
+                VERSION="dev"
+              fi
+            fi
+          fi
+          echo "Building binaries with version=${VERSION}"
           mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -o dist/dn42-server-linux-amd64 ./cmd/server
-          go build -trimpath -ldflags="-s -w" -o dist/dn42-agent-linux-amd64 ./cmd/agent
+          go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/dn42-server-linux-amd64 ./cmd/server
+          go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/dn42-agent-linux-amd64 ./cmd/agent
 
       - name: Upload release binaries
         uses: actions/upload-artifact@v4

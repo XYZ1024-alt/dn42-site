@@ -13,11 +13,15 @@
 
 .PARAMETER SkipFrontend
     Skip pnpm frontend build and internal/webui/dist synchronization.
+
+.PARAMETER Version
+    Override the embedded main.version string (defaults to `git describe --tags --always --dirty`, or `dev`).
 #>
 [CmdletBinding()]
 param(
     [switch]$Native,
-    [switch]$SkipFrontend
+    [switch]$SkipFrontend,
+    [string]$Version = ''
 )
 
 Set-StrictMode -Version Latest
@@ -40,6 +44,35 @@ function Invoke-CheckedCommand {
     if ($LASTEXITCODE -ne 0) {
         throw "Command failed with exit code ${LASTEXITCODE}: $FilePath $($Arguments -join ' ')"
     }
+}
+
+function Resolve-BuildVersion {
+    param(
+        [Parameter(Mandatory)]
+        [string]$RepositoryRoot,
+        [string]$Override = ''
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($Override)) {
+        return $Override.Trim()
+    }
+
+    if (Get-Command 'git' -ErrorAction SilentlyContinue) {
+        $prevErrPref = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $output = @(& git -C $RepositoryRoot describe --tags --always --dirty 2>$null)
+            $exitCode = if (Test-Path Variable:LASTEXITCODE) { $LASTEXITCODE } else { 1 }
+            if ($exitCode -eq 0 -and $output.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$output[0])) {
+                return ([string]$output[0]).Trim()
+            }
+        }
+        finally {
+            $ErrorActionPreference = $prevErrPref
+        }
+    }
+
+    return 'dev'
 }
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -92,7 +125,11 @@ if (-not (Test-Path -LiteralPath $OutDir)) {
 $PrevCgo = $env:CGO_ENABLED
 $PrevGoos = $env:GOOS
 $PrevGoarch = $env:GOARCH
+$BuildVersion = Resolve-BuildVersion -RepositoryRoot $RepoRoot -Override $Version
+$LdFlags = "-s -w -X main.version=$BuildVersion"
 $BuiltArtifacts = [System.Collections.Generic.List[string]]::new()
+
+Write-Host "==> Using build version: $BuildVersion" -ForegroundColor Cyan
 
 Push-Location -LiteralPath $RepoRoot
 try {
@@ -103,10 +140,10 @@ try {
     $LinuxServer = Join-Path $OutDir 'dn42-server-linux-amd64'
     $LinuxAgent = Join-Path $OutDir 'dn42-agent-linux-amd64'
 
-    Invoke-CheckedCommand -FilePath 'go' -Arguments @('build', '-trimpath', '-ldflags=-s -w', '-o', $LinuxServer, './cmd/server') -Description 'Cross-compiling dn42-server (linux/amd64)'
+    Invoke-CheckedCommand -FilePath 'go' -Arguments @('build', '-trimpath', "-ldflags=$LdFlags", '-o', $LinuxServer, './cmd/server') -Description 'Cross-compiling dn42-server (linux/amd64)'
     $BuiltArtifacts.Add($LinuxServer)
 
-    Invoke-CheckedCommand -FilePath 'go' -Arguments @('build', '-trimpath', '-ldflags=-s -w', '-o', $LinuxAgent, './cmd/agent') -Description 'Cross-compiling dn42-agent (linux/amd64)'
+    Invoke-CheckedCommand -FilePath 'go' -Arguments @('build', '-trimpath', "-ldflags=$LdFlags", '-o', $LinuxAgent, './cmd/agent') -Description 'Cross-compiling dn42-agent (linux/amd64)'
     $BuiltArtifacts.Add($LinuxAgent)
 
     if ($Native) {
@@ -118,10 +155,10 @@ try {
         $NativeServer = Join-Path $OutDir "dn42-server$ExeSuffix"
         $NativeAgent = Join-Path $OutDir "dn42-agent$ExeSuffix"
 
-        Invoke-CheckedCommand -FilePath 'go' -Arguments @('build', '-trimpath', '-ldflags=-s -w', '-o', $NativeServer, './cmd/server') -Description "Building native dn42-server$ExeSuffix"
+        Invoke-CheckedCommand -FilePath 'go' -Arguments @('build', '-trimpath', "-ldflags=$LdFlags", '-o', $NativeServer, './cmd/server') -Description "Building native dn42-server$ExeSuffix"
         $BuiltArtifacts.Add($NativeServer)
 
-        Invoke-CheckedCommand -FilePath 'go' -Arguments @('build', '-trimpath', '-ldflags=-s -w', '-o', $NativeAgent, './cmd/agent') -Description "Building native dn42-agent$ExeSuffix"
+        Invoke-CheckedCommand -FilePath 'go' -Arguments @('build', '-trimpath', "-ldflags=$LdFlags", '-o', $NativeAgent, './cmd/agent') -Description "Building native dn42-agent$ExeSuffix"
         $BuiltArtifacts.Add($NativeAgent)
     }
 }
