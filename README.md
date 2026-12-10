@@ -10,10 +10,11 @@ Multi-node DN42 network portal, live BGP telemetry dashboard, peering guide, and
 ## Architecture
 
 ```text
-  Public Internet (HTTPS)          DN42 Network (HTTP direct)
-  https://dn42.skyw.dev            http://xyz1024.dn42
-                                   http://172.20.17.67
-                                   http://[fdb2:ccc1:c5d1:2::1]
+  Public Internet (HTTPS)          DN42 Network (HTTP & Kioubit HTTPS)
+  https://dn42.skyw.dev            http(s)://xyz1024.dn42
+                                   http(s)://www.xyz1024.dn42
+                                   http(s)://172.20.17.67
+                                   http(s)://[fdb2:ccc1:c5d1:2::1]
             \                              /
              +------------+  +------------+
                           v  v
@@ -66,13 +67,14 @@ Multi-node DN42 network portal, live BGP telemetry dashboard, peering guide, and
 │   ├── agent.example.yaml      # Reference agent config schema (incl. lg.xmtr)
 │   └── server.production.yaml  # Production server template for skyhk (placeholder tokens)
 ├── deploy/
-│   ├── caddy/dn42.caddy        # Caddy v2 reverse proxy config (public HTTPS + DN42 HTTP)
+│   ├── caddy/dn42.caddy        # Caddy v2 reverse proxy config (public HTTPS + DN42 HTTP/HTTPS)
 │   ├── config/                 # Per-node production agent config templates
-│   └── systemd/                # Hardened systemd units (server, agent, xmtr DN42 IPDB timer)
+│   └── systemd/                # Hardened systemd units (server, agent, xmtr IPDB & Kioubit cert timers)
 ├── scripts/
 │   ├── build.ps1               # Build SPA, sync into internal/webui/dist, compile Go binaries
 │   ├── deploy.ps1              # Windows PowerShell deploy script (uses Windows OpenSSH)
 │   ├── deploy.sh               # Linux/macOS/WSL2 deploy script
+│   ├── dn42-renew-cert.sh      # Automated Kioubit CA certificate renewal & validation helper
 │   └── remote-install.sh       # Shared remote installer (atomic swap, health checks, rollback)
 └── .github/workflows/ci.yml    # GitHub Actions CI (frontend checks/tests + Go tests + linux/amd64 build)
 ```
@@ -221,32 +223,46 @@ sudo systemctl restart dn42-agent
 sudo systemctl restart dn42-agent dn42-server
 ```
 
-### 4. Configure Caddy on `skyhk`
+### 4. Configure Caddy & DN42 Kioubit CA HTTPS on `skyhk`
 
-Copy `deploy/caddy/dn42.caddy` into `/etc/caddy/conf.d/dn42.caddy` (and ensure `/etc/caddy/Caddyfile` includes `import /etc/caddy/conf.d/*.caddy`), or append it directly to `/etc/caddy/Caddyfile`:
+Prepare the Kioubit CA client and API token (never commit secrets or certificates to Git), install the renewal helper and systemd timer, issue certificates, and deploy `deploy/caddy/dn42.caddy`:
+
+- Place Kioubit CA `client.sh` (`0700 root:root`), `ca.pem` (`0644 root:root`), and `token.txt` (`0600 root:root`) under `/etc/dn42-site/kioubit-ca/` (`0700 root:root`).
+- Install `scripts/dn42-renew-cert.sh` to `/usr/local/sbin/dn42-renew-cert.sh` (`0750 root:root`) and enable `deploy/systemd/dn42-kioubit-cert.{service,timer}` (`OnCalendar=daily`, `RandomizedDelaySec=1h`, `Persistent=true`).
+- The renewal script maintains two certificates under `/etc/caddy/certs/dn42/` (`0750 root:caddy`, keys `0640 root:caddy`):
+  - **Primary certificate (`fullchain.pem` / `privkey.pem`)**: SANs `DNS:xyz1024.dn42`, `DNS:www.xyz1024.dn42`, `DNS:*.xyz1024.dn42`, `IP:172.20.17.67` — strictly compliant with `kioubit.dn42 Trusted Certification Authority` Name Constraints (`DNS:.dn42`, `IP:172.20.0.0/14`).
+  - **IPv6 literal certificate (`ipv6-fullchain.pem` / `ipv6-privkey.pem`)**: SAN `IP:fdb2:ccc1:c5d1:2::1` (`CN=hk-v6.xyz1024.dn42`) — isolated on `https://[fdb2:ccc1:c5d1:2::1]` so `fdb2::/16` does not trigger RFC 5280 `permitted subtree violation` against Kioubit CA's `fd42::/16` Name Constraint on the primary certificate.
+- DN42 internal `http://` endpoints remain enabled without HTTPS redirect or HSTS for clients that do not trust the DN42 Root CA.
 
 ```bash
-sudo install -d /etc/caddy/conf.d
-sudo cp deploy/caddy/dn42.caddy /etc/caddy/conf.d/dn42.caddy
+sudo install -m 0750 -o root -g root scripts/dn42-renew-cert.sh /usr/local/sbin/dn42-renew-cert.sh
+sudo install -m 0644 -o root -g root deploy/systemd/dn42-kioubit-cert.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now dn42-kioubit-cert.timer
+sudo /usr/local/sbin/dn42-renew-cert.sh
+
+sudo install -d /etc/caddy/sites
+sudo cp deploy/caddy/dn42.caddy /etc/caddy/sites/dn42.caddy
 sudo caddy validate --config /etc/caddy/Caddyfile
 sudo systemctl reload caddy
 ```
 
-### 5. Verify Endpoints & IPDB Timer
+### 5. Verify Endpoints & Timers
 
 ```bash
 # Public HTTPS
 curl -fsS https://dn42.skyw.dev/healthz
 curl -fsS https://dn42.skyw.dev/api/v1/info
 
-# DN42 internal HTTP (from inside DN42)
+# DN42 internal HTTP & HTTPS (from inside DN42)
 curl -fsS http://xyz1024.dn42/healthz
 curl -fsS http://172.20.17.67/healthz
 curl -fsS http://[fdb2:ccc1:c5d1:2::1]/healthz
+openssl s_client -connect 172.20.17.67:443 -servername xyz1024.dn42 -CAfile /etc/dn42-site/kioubit-ca/ca.pem -partial_chain </dev/null
 
-# On each node: check xmtr version, timer, and DN42 IPDB cache
+# On each node: check xmtr version, timers, and DN42 IPDB cache
 DO_NOT_TRACK=1 /usr/local/bin/xmtr --version
-systemctl list-timers dn42-xmtr-ipdb.timer
+systemctl list-timers dn42-xmtr-ipdb.timer dn42-kioubit-cert.timer
 ls -la /var/cache/dn42-agent/xmtr/dn42-ipdb
 ```
 

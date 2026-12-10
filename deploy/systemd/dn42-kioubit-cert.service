@@ -1,0 +1,34 @@
+[Unit]
+Description=Renew XYZ1024 DN42 Kioubit CA TLS certificates
+Documentation=https://github.com/XYZ1024-alt/dn42-site
+After=network-online.target caddy.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+TimeoutStartSec=120s
+ExecStart=/usr/local/sbin/dn42-renew-cert.sh
+
+# Security hardening (read-only root fs except Caddy cert directory and private tmp)
+ProtectSystem=strict
+ReadWritePaths=/etc/caddy/certs/dn42
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dn42-kioubit-cert
