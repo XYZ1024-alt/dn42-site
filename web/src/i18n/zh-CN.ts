@@ -8,7 +8,7 @@ export const zhCNMessages: Messages = {
     lookingGlass: "Looking Glass",
     switchToLight: "切换浅色主题",
     switchToDark: "切换深色主题",
-    switchLanguage: "切换为英文",
+    switchLanguage: "切换语言",
     openMenu: "展开导航菜单",
     closeMenu: "收起导航菜单",
   },

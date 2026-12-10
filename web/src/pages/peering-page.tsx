@@ -7,8 +7,10 @@ import {
   ExternalLink,
   Send,
 } from "lucide-react";
-import type { InfoResponse, NetworkInfo, NodeInfo } from "@/api/schemas";
+import { useNetworkInfo } from "@/api/client";
+import type { NetworkInfo, NodeInfo } from "@/api/schemas";
 import { CopyButton } from "@/components/common/copy-button";
+import { HighlightedCode } from "@/components/common/highlighted-code";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,11 +28,7 @@ import {
   buildWireGuardSnippet,
   type PeerSnippetInput,
 } from "@/lib/config-snippets";
-
-interface PeeringSectionProps {
-  readonly info: InfoResponse | undefined;
-  readonly isLoading: boolean;
-}
+import { preloadHighlighter } from "@/lib/shiki";
 
 interface FieldRowProps {
   readonly label: string;
@@ -172,6 +170,8 @@ function NodePeeringCard({ network, node }: NodePeeringCardProps) {
             variant="outline"
             size="sm"
             onClick={() => setGeneratorOpen((open) => !open)}
+            onPointerEnter={preloadHighlighter}
+            onFocus={preloadHighlighter}
             aria-expanded={generatorOpen}
             className="w-full justify-between"
           >
@@ -289,12 +289,7 @@ function NodePeeringCard({ network, node }: NodePeeringCardProps) {
                         className="text-zinc-300 hover:bg-white/10 hover:text-white"
                       />
                     </div>
-                    <pre
-                      tabIndex={0}
-                      className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-zinc-100"
-                    >
-                      <code>{wgSnippet}</code>
-                    </pre>
+                    <HighlightedCode code={wgSnippet} lang="ini" />
                   </div>
                 </TabsContent>
 
@@ -313,12 +308,7 @@ function NodePeeringCard({ network, node }: NodePeeringCardProps) {
                         className="text-zinc-300 hover:bg-white/10 hover:text-white"
                       />
                     </div>
-                    <pre
-                      tabIndex={0}
-                      className="overflow-x-auto p-3 font-mono text-xs leading-relaxed text-zinc-100"
-                    >
-                      <code>{birdSnippet}</code>
-                    </pre>
+                    <HighlightedCode code={birdSnippet} lang="bird2" />
                   </div>
                 </TabsContent>
               </Tabs>
@@ -330,8 +320,9 @@ function NodePeeringCard({ network, node }: NodePeeringCardProps) {
   );
 }
 
-export function PeeringSection({ info, isLoading }: PeeringSectionProps) {
+export function PeeringPage() {
   const { messages } = useLocale();
+  const { data: info, isLoading } = useNetworkInfo();
   const network = info?.network;
   const telegramContact =
     network?.contacts.find((c) => c.type === "telegram") ??
@@ -339,16 +330,15 @@ export function PeeringSection({ info, isLoading }: PeeringSectionProps) {
 
   return (
     <section
-      id="peering"
       aria-labelledby="peering-heading"
-      className="mx-auto max-w-6xl border-b border-border/80 px-4 py-10 sm:px-6"
+      className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10"
     >
-      <h2
+      <h1
         id="peering-heading"
-        className="text-xl font-semibold tracking-tight text-foreground"
+        className="text-2xl font-semibold tracking-tight text-foreground"
       >
         {messages.peering.title}
-      </h2>
+      </h1>
 
       <div className="mt-5 grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         {isLoading && !info ? (

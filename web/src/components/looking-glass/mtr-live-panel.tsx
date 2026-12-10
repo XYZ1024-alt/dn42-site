@@ -4,7 +4,7 @@ import type { LgStreamProgressPhase } from "@/api/schemas";
 import {
   getRoutePalette,
   type MtrNodeRunState,
-} from "@/components/sections/mtr-types";
+} from "@/components/looking-glass/mtr-types";
 import { useLocale } from "@/context/use-locale";
 import { formatDurationMs } from "@/lib/format";
 import { cn } from "@/lib/utils";

@@ -1,6 +1,6 @@
 import type { Messages } from "./types";
 
-export const enMessages: Messages = {
+export const enUSMessages: Messages = {
   nav: {
     overview: "Overview",
     status: "BGP Status",
@@ -8,7 +8,7 @@ export const enMessages: Messages = {
     lookingGlass: "Looking Glass",
     switchToLight: "Switch to light mode",
     switchToDark: "Switch to dark mode",
-    switchLanguage: "Switch language to Chinese",
+    switchLanguage: "Switch language",
     openMenu: "Open navigation menu",
     closeMenu: "Close navigation menu",
   },

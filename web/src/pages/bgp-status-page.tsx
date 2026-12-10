@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { useSearchParams } from "wouter";
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -8,13 +9,12 @@ import {
   ServerCrash,
   X,
 } from "lucide-react";
-import type { ApiClientError } from "@/api/client";
+import { useNetworkStatus } from "@/api/client";
 import type {
   EbgpPeer,
   IbgpPeer,
   NodeStatus,
   PeerState,
-  StatusResponse,
 } from "@/api/schemas";
 import { NodeHealthPill, PeerStatePill } from "@/components/common/status-pill";
 import { Badge } from "@/components/ui/badge";
@@ -46,16 +46,6 @@ import {
   formatUptime,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
-
-interface BgpStatusSectionProps {
-  readonly status: StatusResponse | undefined;
-  readonly isLoading: boolean;
-  readonly isValidating: boolean;
-  readonly error: ApiClientError | undefined;
-  readonly selectedNodeId: string;
-  readonly onSelectNodeId: (nodeId: string) => void;
-  readonly onRefresh: () => void;
-}
 
 interface EbgpRow {
   readonly nodeId: string;
@@ -175,18 +165,42 @@ function NodeRuntimeSummary({ node }: { readonly node: NodeStatus }) {
   );
 }
 
-export function BgpStatusSection({
-  status,
-  isLoading,
-  isValidating,
-  error,
-  selectedNodeId,
-  onSelectNodeId,
-  onRefresh,
-}: BgpStatusSectionProps) {
+export function BgpStatusPage() {
   const { locale, messages } = useLocale();
+  const {
+    data: status,
+    error,
+    isLoading,
+    isValidating,
+    mutate: refreshStatus,
+  } = useNetworkStatus();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [searchQuery, setSearchQuery] = useState("");
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
+
+  const selectedNodeId = searchParams.get("node") ?? "all";
+
+  const handleSelectNodeId = useCallback(
+    (nodeId: string) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nodeId === "all") {
+            next.delete("node");
+          } else {
+            next.set("node", nodeId);
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const handleRefresh = useCallback(() => {
+    void refreshStatus();
+  }, [refreshStatus]);
 
   const nodes = useMemo(() => status?.nodes ?? [], [status]);
 
@@ -261,17 +275,16 @@ export function BgpStatusSection({
 
   return (
     <section
-      id="status"
       aria-labelledby="status-heading"
-      className="mx-auto max-w-6xl border-b border-border/80 px-4 py-10 sm:px-6"
+      className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10"
     >
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <h2
+        <h1
           id="status-heading"
-          className="text-xl font-semibold tracking-tight text-foreground"
+          className="text-2xl font-semibold tracking-tight text-foreground"
         >
           {messages.status.title}
-        </h2>
+        </h1>
 
         <div className="flex items-center gap-2.5">
           {status?.updatedAt ? (
@@ -288,7 +301,7 @@ export function BgpStatusSection({
             type="button"
             variant="outline"
             size="sm"
-            onClick={onRefresh}
+            onClick={handleRefresh}
             disabled={isValidating}
           >
             <RefreshCw
@@ -311,7 +324,12 @@ export function BgpStatusSection({
             <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
             <span>{messages.status.loadError}</span>
           </div>
-          <Button type="button" variant="outline" size="xs" onClick={onRefresh}>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={handleRefresh}
+          >
             <RefreshCw className="size-3" aria-hidden="true" />
             {messages.common.retry}
           </Button>
@@ -325,7 +343,7 @@ export function BgpStatusSection({
         ) : (
           <Tabs
             value={effectiveNodeId}
-            onValueChange={onSelectNodeId}
+            onValueChange={handleSelectNodeId}
             className="gap-4"
           >
             <TabsList className="h-auto flex-wrap justify-start gap-1 p-1">

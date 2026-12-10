@@ -17,11 +17,11 @@ export default defineConfig({
           groups: [
             {
               name: "react-vendor",
-              test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              test: /node_modules[\\/](react|react-dom|scheduler|wouter|regexparam|use-sync-external-store)[\\/]/,
             },
             {
               name: "ui-vendor",
-              test: /node_modules[\\/](radix-ui|@radix-ui|lucide-react|class-variance-authority|clsx|tailwind-merge)[\\/]/,
+              test: /node_modules[\\/](radix-ui|@radix-ui|lucide-react|@sankyu|class-variance-authority|clsx|tailwind-merge)[\\/]/,
             },
             {
               name: "data-vendor",
@@ -30,6 +30,10 @@ export default defineConfig({
             {
               name: "map-vendor",
               test: /node_modules[\\/](d3-geo|d3-array|topojson-client|world-atlas)[\\/]/,
+            },
+            {
+              name: "shiki-vendor",
+              test: /node_modules[\\/](@shikijs|oniguruma-to-es|hast-util-to-html|property-information|comma-separated-tokens|space-separated-tokens|stringify-entities|character-entities)[\\/]/,
             },
           ],
         },

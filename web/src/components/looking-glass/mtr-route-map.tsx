@@ -4,10 +4,15 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
-  type WheelEvent as ReactWheelEvent,
 } from "react";
-import { geoGraticule10, geoInterpolate, geoNaturalEarth1, geoPath } from "d3-geo";
+import {
+  geoGraticule10,
+  geoInterpolate,
+  geoNaturalEarth1,
+  geoPath,
+} from "d3-geo";
 import {
   Eye,
   EyeOff,
@@ -22,13 +27,13 @@ import {
   RotateCw,
 } from "lucide-react";
 import { feature, mesh } from "topojson-client";
-import worldTopology from "world-atlas/countries-110m.json";
+import worldTopology from "world-atlas/countries-50m.json";
 import type { GeoPoint, MtrHop, MtrHost } from "@/api/schemas";
 import {
   getRoutePalette,
   type HighlightedHopRef,
   type MtrNodeRunState,
-} from "@/components/sections/mtr-types";
+} from "@/components/looking-glass/mtr-types";
 import { Button } from "@/components/ui/button";
 import { useLocale } from "@/context/use-locale";
 import { useTheme } from "@/context/use-theme";
@@ -44,15 +49,17 @@ const BORDERS_GEO = mesh(
 const GRATICULE_GEO = geoGraticule10();
 
 const MIN_ZOOM = 1;
-const MAX_ZOOM = 7;
-const REPLAY_DURATION_MS = 2_600;
+const MAX_ZOOM = 12;
+const REPLAY_DURATION_MS = 2_400;
 const ARC_SAMPLE_STEPS = 48;
+const SAME_COORD_THRESHOLD_DEG = 0.08;
 
 interface MapPoint {
   readonly id: string;
   readonly nodeId: string;
   readonly nodeName: string;
   readonly kind: "origin" | "hop" | "destination";
+  readonly isOrigin?: boolean;
   readonly ttl: number;
   readonly lon: number;
   readonly lat: number;
@@ -89,10 +96,28 @@ interface ProjectedPoint {
   readonly y: number;
 }
 
+interface HoveredCluster {
+  readonly anchorX: number;
+  readonly anchorY: number;
+  readonly items: readonly ProjectedPoint[];
+}
+
 interface ViewportTransform {
   readonly zoom: number;
   readonly panX: number;
   readonly panY: number;
+}
+
+interface LabelBox {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+interface BaseMapCache {
+  readonly canvas: HTMLCanvasElement;
+  readonly key: string;
 }
 
 interface MtrRouteMapProps {
@@ -121,12 +146,24 @@ function isValidGeoPoint(geo: GeoPoint | undefined): geo is GeoPoint {
   );
 }
 
+function isSameCoord(
+  aLon: number,
+  aLat: number,
+  bLon: number,
+  bLat: number,
+): boolean {
+  return Math.hypot(aLon - bLon, aLat - bLat) < SAME_COORD_THRESHOLD_DEG;
+}
+
 function formatGeoLabel(geo: GeoPoint): string {
   if (geo.city && geo.countryCode) {
     return `${geo.city}, ${geo.countryCode}`;
   }
   if (geo.city && geo.country) {
     return `${geo.city}, ${geo.country}`;
+  }
+  if (geo.country && geo.countryCode && geo.country !== geo.countryCode) {
+    return `${geo.country} (${geo.countryCode})`;
   }
   return geo.city ?? geo.country ?? geo.countryCode ?? "";
 }
@@ -165,25 +202,6 @@ function buildRoutePlots(
     const palette = getRoutePalette(paletteIndex);
     const color = isDark ? palette.darkHex : palette.lightHex;
 
-    const points: MapPoint[] = [];
-    const segments: MapSegment[] = [];
-    let prevLocatedTtl = -1;
-
-    if (isValidGeoPoint(result.origin)) {
-      points.push({
-        id: `${run.nodeId}-origin`,
-        nodeId: run.nodeId,
-        nodeName: run.nodeName,
-        kind: "origin",
-        ttl: 0,
-        lon: result.origin.longitude,
-        lat: result.origin.latitude,
-        geo: result.origin,
-        color,
-      });
-      prevLocatedTtl = 0;
-    }
-
     const locatedHops: {
       readonly hop: MtrHop;
       readonly host: MtrHost;
@@ -201,14 +219,48 @@ function buildRoutePlots(
       }
     }
 
+    const points: MapPoint[] = [];
+    const segments: MapSegment[] = [];
+    let prevLocatedTtl = -1;
+
+    const firstHop = locatedHops[0];
+    const originCoincidesWithFirstHop =
+      isValidGeoPoint(result.origin) &&
+      firstHop !== undefined &&
+      firstHop.hop.ttl === 1 &&
+      isSameCoord(
+        result.origin.longitude,
+        result.origin.latitude,
+        firstHop.geo.longitude,
+        firstHop.geo.latitude,
+      );
+
+    if (isValidGeoPoint(result.origin) && !originCoincidesWithFirstHop) {
+      points.push({
+        id: `${run.nodeId}-origin`,
+        nodeId: run.nodeId,
+        nodeName: run.nodeName,
+        kind: "origin",
+        isOrigin: true,
+        ttl: 0,
+        lon: result.origin.longitude,
+        lat: result.origin.latitude,
+        geo: result.origin,
+        color,
+      });
+      prevLocatedTtl = 0;
+    }
+
     locatedHops.forEach((entry, index) => {
       const isFinalReached =
         index === locatedHops.length - 1 && result.reached;
+      const isMergedOrigin = index === 0 && originCoincidesWithFirstHop;
       const point: MapPoint = {
         id: `${run.nodeId}-hop-${entry.hop.ttl}`,
         nodeId: run.nodeId,
         nodeName: run.nodeName,
         kind: isFinalReached ? "destination" : "hop",
+        isOrigin: isMergedOrigin,
         ttl: entry.hop.ttl,
         lon: entry.geo.longitude,
         lat: entry.geo.latitude,
@@ -219,7 +271,10 @@ function buildRoutePlots(
       };
 
       const prevPoint = points[points.length - 1];
-      if (prevPoint) {
+      if (
+        prevPoint &&
+        !isSameCoord(prevPoint.lon, prevPoint.lat, point.lon, point.lat)
+      ) {
         const skippedHops =
           prevLocatedTtl >= 0
             ? Math.max(0, entry.hop.ttl - prevLocatedTtl - 1)
@@ -257,6 +312,16 @@ function buildRoutePlots(
   return plots;
 }
 
+function createBaseProjection(width: number, height: number) {
+  return geoNaturalEarth1().fitExtent(
+    [
+      [18, 16],
+      [width - 18, height - 16],
+    ],
+    { type: "Sphere" },
+  );
+}
+
 function computeAutoFitViewport(
   plots: readonly RoutePlot[],
   width: number,
@@ -266,13 +331,7 @@ function computeAutoFitViewport(
     return { zoom: 1, panX: 0, panY: 0 };
   }
 
-  const baseProjection = geoNaturalEarth1().fitExtent(
-    [
-      [18, 16],
-      [width - 18, height - 16],
-    ],
-    { type: "Sphere" },
-  );
+  const baseProjection = createBaseProjection(width, height);
 
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
@@ -300,14 +359,14 @@ function computeAutoFitViewport(
 
   const spanX = Math.max(maxX - minX, 90);
   const spanY = Math.max(maxY - minY, 60);
-  const fitZoom = Math.min((width * 0.72) / spanX, (height * 0.68) / spanY);
-  const zoom = Math.min(3.4, Math.max(1.05, fitZoom));
+  const fitZoom = Math.min((width * 0.74) / spanX, (height * 0.7) / spanY);
+  const zoom = Math.min(3.8, Math.max(1.05, fitZoom));
   const centerX = (minX + maxX) / 2;
   const centerY = (minY + maxY) / 2;
   const panX = (width / 2 - centerX) * zoom;
   const panY = (height / 2 - centerY) * zoom;
 
-  return { zoom, panX, panY };
+  return clampViewport({ zoom, panX, panY }, width, height);
 }
 
 function clampViewport(
@@ -316,13 +375,31 @@ function clampViewport(
   height: number,
 ): ViewportTransform {
   const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next.zoom));
-  const maxPanX = Math.max(width * 0.65 * zoom, width * 0.5);
-  const maxPanY = Math.max(height * 0.55 * zoom, height * 0.45);
+  const maxPanX = Math.max(width * 0.55 * (zoom - 1) + width * 0.12, width * 0.15);
+  const maxPanY = Math.max(height * 0.55 * (zoom - 1) + height * 0.12, height * 0.15);
   return {
     zoom,
     panX: Math.min(maxPanX, Math.max(-maxPanX, next.panX)),
     panY: Math.min(maxPanY, Math.max(-maxPanY, next.panY)),
   };
+}
+
+function boxesOverlap(a: LabelBox, b: LabelBox, margin: number): boolean {
+  return !(
+    a.x + a.w + margin < b.x ||
+    b.x + b.w + margin < a.x ||
+    a.y + a.h + margin < b.y ||
+    b.y + b.h + margin < a.y
+  );
+}
+
+function boxHitsPoint(box: LabelBox, px: number, py: number, pad: number): boolean {
+  return (
+    px >= box.x - pad &&
+    px <= box.x + box.w + pad &&
+    py >= box.y - pad &&
+    py <= box.y + box.h + pad
+  );
 }
 
 function drawArcPolyline(
@@ -361,7 +438,9 @@ export function MtrRouteMap({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseMapCacheRef = useRef<BaseMapCache | null>(null);
   const projectedPointsRef = useRef<readonly ProjectedPoint[]>([]);
+
   const dragStateRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -378,7 +457,27 @@ export function MtrRouteMap({
     origPanY: 0,
   });
 
-  const [size, setSize] = useState<{ readonly width: number; readonly height: number }>({
+  const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(
+    new Map(),
+  );
+  const pinchStateRef = useRef<{
+    active: boolean;
+    startDist: number;
+    startMidX: number;
+    startMidY: number;
+    origTransform: ViewportTransform;
+  }>({
+    active: false,
+    startDist: 0,
+    startMidX: 0,
+    startMidY: 0,
+    origTransform: { zoom: 1, panX: 0, panY: 0 },
+  });
+
+  const [size, setSize] = useState<{
+    readonly width: number;
+    readonly height: number;
+  }>({
     width: 0,
     height: 0,
   });
@@ -389,8 +488,9 @@ export function MtrRouteMap({
     readonly sig: string;
     readonly transform: ViewportTransform;
   } | null>(null);
-  const [hoveredProjected, setHoveredProjected] =
-    useState<ProjectedPoint | null>(null);
+  const [hoveredCluster, setHoveredCluster] = useState<HoveredCluster | null>(
+    null,
+  );
   const [isExpanded, setIsExpanded] = useState(false);
   const [isHidden, setIsHidden] = useState(false);
 
@@ -414,9 +514,14 @@ export function MtrRouteMap({
     [allPlots, hiddenNodes],
   );
 
-  const totalGeolocatedPoints = useMemo(
-    () => allPlots.reduce((acc, plot) => acc + plot.points.length, 0),
+  const totalLocatedHops = useMemo(
+    () => allPlots.reduce((acc, plot) => acc + plot.locatedHopCount, 0),
     [allPlots],
+  );
+
+  const maxSegCount = useMemo(
+    () => visiblePlots.reduce((max, p) => Math.max(max, p.segments.length), 0),
+    [visiblePlots],
   );
 
   const routeSignature = useMemo(
@@ -447,9 +552,7 @@ export function MtrRouteMap({
   const isPlaying =
     replayState.sig === routeSignature
       ? replayState.playing
-      : Boolean(routeSignature) &&
-        !prefersReducedMotion &&
-        totalGeolocatedPoints >= 2;
+      : Boolean(routeSignature) && !prefersReducedMotion && maxSegCount >= 1;
 
   const replayProgress =
     replayState.sig === routeSignature
@@ -459,9 +562,25 @@ export function MtrRouteMap({
         : 1;
 
   const replayProgressRef = useRef(replayProgress);
+  const viewportContextRef = useRef({
+    size,
+    routeSignature,
+    autoFitViewport,
+    viewport,
+  });
+
   useEffect(() => {
     replayProgressRef.current = replayProgress;
   }, [replayProgress]);
+
+  useEffect(() => {
+    viewportContextRef.current = {
+      size,
+      routeSignature,
+      autoFitViewport,
+      viewport,
+    };
+  }, [autoFitViewport, routeSignature, size, viewport]);
 
   // Measure container via ResizeObserver (re-bind when map toggles visibility)
   useEffect(() => {
@@ -486,6 +605,65 @@ export function MtrRouteMap({
     const observer = new ResizeObserver(updateSize);
     observer.observe(el);
     return () => observer.disconnect();
+  }, [isHidden]);
+
+  // Non-passive native wheel listener so preventDefault works without console errors or page scroll leak
+  useEffect(() => {
+    if (isHidden) {
+      return;
+    }
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      return;
+    }
+
+    const onWheel = (event: WheelEvent) => {
+      const {
+        size: curSize,
+        routeSignature: curSig,
+        autoFitViewport: curAutoFit,
+      } = viewportContextRef.current;
+      if (curSize.width <= 0 || curSize.height <= 0) {
+        return;
+      }
+
+      event.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const mx = event.clientX - rect.left;
+      const my = event.clientY - rect.top;
+      const factor = event.deltaY < 0 ? 1.22 : 1 / 1.22;
+
+      setUserViewport((prevEntry) => {
+        const base =
+          prevEntry !== null && prevEntry.sig === curSig
+            ? prevEntry.transform
+            : curAutoFit;
+        const nextZoom = Math.min(
+          MAX_ZOOM,
+          Math.max(MIN_ZOOM, base.zoom * factor),
+        );
+        const scaleRatio = nextZoom / base.zoom;
+        const cx = mx - curSize.width / 2;
+        const cy = my - curSize.height / 2;
+        return {
+          sig: curSig,
+          transform: clampViewport(
+            {
+              zoom: nextZoom,
+              panX: cx - (cx - base.panX) * scaleRatio,
+              panY: cy - (cy - base.panY) * scaleRatio,
+            },
+            curSize.width,
+            curSize.height,
+          ),
+        };
+      });
+    };
+
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      canvas.removeEventListener("wheel", onWheel);
+    };
   }, [isHidden]);
 
   // Replay animation loop (state updates only inside async rAF callback)
@@ -514,7 +692,7 @@ export function MtrRouteMap({
     return () => window.cancelAnimationFrame(rafId);
   }, [isPlaying, routeSignature]);
 
-  // Canvas high-DPI rendering
+  // Canvas high-DPI rendering with offscreen base-map caching
   useEffect(() => {
     if (isHidden) {
       return;
@@ -536,8 +714,6 @@ export function MtrRouteMap({
       canvas.height = pixelH;
     }
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
     const { width, height } = size;
     const { zoom, panX, panY } = viewport;
 
@@ -547,8 +723,9 @@ export function MtrRouteMap({
           graticule: "rgba(148, 163, 184, 0.08)",
           landFill: "#171d28",
           landStroke: "#2b3547",
-          borders: "rgba(148, 163, 184, 0.1)",
-          labelBg: "rgba(12, 16, 23, 0.84)",
+          borders: "rgba(148, 163, 184, 0.12)",
+          labelBg: "rgba(12, 16, 23, 0.86)",
+          labelBorder: "rgba(148, 163, 184, 0.22)",
           labelText: "#e2e8f0",
           markerCore: "#0c1017",
           highlightRing: "#ffffff",
@@ -557,25 +734,67 @@ export function MtrRouteMap({
           ocean: "#f3f6fa",
           graticule: "rgba(15, 23, 42, 0.06)",
           landFill: "#e4eaf2",
-          landStroke: "#c4d0df",
-          borders: "rgba(15, 23, 42, 0.09)",
-          labelBg: "rgba(255, 255, 255, 0.88)",
+          landStroke: "#c0cddf",
+          borders: "rgba(15, 23, 42, 0.1)",
+          labelBg: "rgba(255, 255, 255, 0.9)",
+          labelBorder: "rgba(15, 23, 42, 0.12)",
           labelText: "#0f172a",
           markerCore: "#ffffff",
           highlightRing: "#0f172a",
         };
 
-    // Ocean background
-    ctx.fillStyle = palette.ocean;
-    ctx.fillRect(0, 0, width, height);
+    const baseProjection = createBaseProjection(width, height);
 
-    const baseProjection = geoNaturalEarth1().fitExtent(
-      [
-        [18, 16],
-        [width - 18, height - 16],
-      ],
-      { type: "Sphere" },
-    );
+    // Cache static 50m world basemap in an offscreen canvas so 60fps replay & hover stay instant
+    const baseKey = `${pixelW}x${pixelH}|${dpr}|${zoom.toFixed(4)}|${panX.toFixed(1)}|${panY.toFixed(1)}|${isDark ? "d" : "l"}`;
+    let baseCache = baseMapCacheRef.current;
+    if (!baseCache || baseCache.key !== baseKey) {
+      const offscreen = baseCache?.canvas ?? document.createElement("canvas");
+      if (offscreen.width !== pixelW || offscreen.height !== pixelH) {
+        offscreen.width = pixelW;
+        offscreen.height = pixelH;
+      }
+      const offCtx = offscreen.getContext("2d");
+      if (offCtx) {
+        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        offCtx.fillStyle = palette.ocean;
+        offCtx.fillRect(0, 0, width, height);
+
+        offCtx.save();
+        offCtx.translate(width / 2 + panX, height / 2 + panY);
+        offCtx.scale(zoom, zoom);
+        offCtx.translate(-width / 2, -height / 2);
+
+        const pathGen = geoPath(baseProjection, offCtx);
+
+        offCtx.beginPath();
+        pathGen(GRATICULE_GEO);
+        offCtx.strokeStyle = palette.graticule;
+        offCtx.lineWidth = 0.7 / zoom;
+        offCtx.stroke();
+
+        offCtx.beginPath();
+        pathGen(LAND_GEO);
+        offCtx.fillStyle = palette.landFill;
+        offCtx.fill();
+        offCtx.strokeStyle = palette.landStroke;
+        offCtx.lineWidth = 0.85 / zoom;
+        offCtx.stroke();
+
+        offCtx.beginPath();
+        pathGen(BORDERS_GEO);
+        offCtx.strokeStyle = palette.borders;
+        offCtx.lineWidth = 0.6 / zoom;
+        offCtx.stroke();
+
+        offCtx.restore();
+      }
+      baseCache = { canvas: offscreen, key: baseKey };
+      baseMapCacheRef.current = baseCache;
+    }
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.drawImage(baseCache.canvas, 0, 0, width, height);
 
     const toScreen = (
       lon: number,
@@ -590,39 +809,6 @@ export function MtrRouteMap({
         (pt[1] - height / 2) * zoom + height / 2 + panY,
       ];
     };
-
-    // Draw vector world map in zoomed projection space
-    ctx.save();
-    ctx.translate(width / 2 + panX, height / 2 + panY);
-    ctx.scale(zoom, zoom);
-    ctx.translate(-width / 2, -height / 2);
-
-    const pathGen = geoPath(baseProjection, ctx);
-
-    // Graticule
-    ctx.beginPath();
-    pathGen(GRATICULE_GEO);
-    ctx.strokeStyle = palette.graticule;
-    ctx.lineWidth = 0.7 / zoom;
-    ctx.stroke();
-
-    // Land fill & coastline
-    ctx.beginPath();
-    pathGen(LAND_GEO);
-    ctx.fillStyle = palette.landFill;
-    ctx.fill();
-    ctx.strokeStyle = palette.landStroke;
-    ctx.lineWidth = 0.85 / zoom;
-    ctx.stroke();
-
-    // Country borders
-    ctx.beginPath();
-    pathGen(BORDERS_GEO);
-    ctx.strokeStyle = palette.borders;
-    ctx.lineWidth = 0.6 / zoom;
-    ctx.stroke();
-
-    ctx.restore();
 
     // Draw geodesic route arcs in crisp screen space
     const jumpThresholdPx = width * 0.42 * zoom;
@@ -670,7 +856,7 @@ export function MtrRouteMap({
           // Sharp core arc
           ctx.save();
           ctx.strokeStyle = plot.color;
-          ctx.globalAlpha = seg.dashed ? 0.78 : 0.95;
+          ctx.globalAlpha = seg.dashed ? 0.8 : 0.95;
           ctx.lineWidth = seg.dashed ? 1.8 : 2.2;
           ctx.lineCap = "round";
           if (seg.dashed) {
@@ -704,8 +890,21 @@ export function MtrRouteMap({
         }
       });
 
-      // Draw hop/origin/destination markers
+      // Map each point to its segment arrival threshold for accurate replay fade-in
+      let segIndexCursor = 0;
       plot.points.forEach((pt, ptIdx) => {
+        if (
+          ptIdx > 0 &&
+          !isSameCoord(
+            plot.points[ptIdx - 1].lon,
+            plot.points[ptIdx - 1].lat,
+            pt.lon,
+            pt.lat,
+          )
+        ) {
+          segIndexCursor += 1;
+        }
+
         const sp = toScreen(pt.lon, pt.lat);
         if (!sp) {
           return;
@@ -714,7 +913,7 @@ export function MtrRouteMap({
         allProjected.push({ point: pt, x, y });
 
         const reachedInReplay =
-          totalSegs === 0 || ptIdx <= segProgressFloat + 0.02;
+          totalSegs === 0 || segIndexCursor <= segProgressFloat + 0.02;
         const isHighlighted =
           highlightedHop !== null &&
           highlightedHop.nodeId === pt.nodeId &&
@@ -727,19 +926,19 @@ export function MtrRouteMap({
           ctx.beginPath();
           ctx.arc(x, y, 12, 0, Math.PI * 2);
           ctx.fillStyle = pt.color;
-          ctx.globalAlpha = 0.22;
+          ctx.globalAlpha = 0.24;
           ctx.fill();
 
           ctx.beginPath();
-          ctx.arc(x, y, 8, 0, Math.PI * 2);
+          ctx.arc(x, y, 8.2, 0, Math.PI * 2);
           ctx.strokeStyle = palette.highlightRing;
-          ctx.globalAlpha = 0.9;
+          ctx.globalAlpha = 0.92;
           ctx.lineWidth = 1.6;
           ctx.stroke();
           ctx.globalAlpha = 1;
         }
 
-        if (pt.kind === "origin") {
+        if (pt.kind === "origin" || pt.isOrigin) {
           ctx.beginPath();
           ctx.arc(x, y, 5.5, 0, Math.PI * 2);
           ctx.fillStyle = palette.markerCore;
@@ -749,9 +948,9 @@ export function MtrRouteMap({
           ctx.stroke();
         } else if (pt.kind === "destination") {
           ctx.beginPath();
-          ctx.arc(x, y, 7, 0, Math.PI * 2);
+          ctx.arc(x, y, 7.2, 0, Math.PI * 2);
           ctx.strokeStyle = pt.color;
-          ctx.globalAlpha = reachedInReplay ? 0.5 : 0.2;
+          ctx.globalAlpha = reachedInReplay ? 0.52 : 0.2;
           ctx.lineWidth = 1.5;
           ctx.stroke();
 
@@ -778,32 +977,28 @@ export function MtrRouteMap({
 
     projectedPointsRef.current = allProjected;
 
-    // Draw non-overlapping city labels
-    const placedLabels: { readonly x: number; readonly y: number }[] = [];
+    // Draw non-overlapping city labels that avoid both other labels and marker dots
+    const placedBoxes: LabelBox[] = [];
+    const seenLabelKeys = new Set<string>();
     ctx.save();
     ctx.font =
       '500 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textBaseline = "middle";
 
-    // Prioritize highlighted, origin, destination, then intermediate hops
     const sortedForLabels = [...allProjected].sort((a, b) => {
-      const aHi =
-        highlightedHop &&
-        highlightedHop.nodeId === a.point.nodeId &&
-        highlightedHop.ttl === a.point.ttl
-          ? 3
-          : a.point.kind === "origin" || a.point.kind === "destination"
-            ? 2
-            : 1;
-      const bHi =
-        highlightedHop &&
-        highlightedHop.nodeId === b.point.nodeId &&
-        highlightedHop.ttl === b.point.ttl
-          ? 3
-          : b.point.kind === "origin" || b.point.kind === "destination"
-            ? 2
-            : 1;
-      return bHi - aHi;
+      const scoreOf = (item: ProjectedPoint) => {
+        if (
+          highlightedHop &&
+          highlightedHop.nodeId === item.point.nodeId &&
+          highlightedHop.ttl === item.point.ttl
+        ) {
+          return 4;
+        }
+        if (item.point.kind === "destination") return 3;
+        if (item.point.kind === "origin" || item.point.isOrigin) return 2;
+        return 1;
+      };
+      return scoreOf(b) - scoreOf(a);
     });
 
     for (const item of sortedForLabels) {
@@ -815,35 +1010,76 @@ export function MtrRouteMap({
       ) {
         continue;
       }
-      const tooClose = placedLabels.some(
-        (placed) =>
-          Math.abs(placed.x - item.x) < 76 && Math.abs(placed.y - item.y) < 20,
-      );
-      if (tooClose) {
-        continue;
-      }
 
-      const labelText = item.point.geo.city ?? formatGeoLabel(item.point.geo);
+      const labelText =
+        item.point.geo.city ??
+        item.point.geo.country ??
+        formatGeoLabel(item.point.geo);
       if (!labelText) {
         continue;
       }
-      placedLabels.push({ x: item.x, y: item.y });
+
+      const dedupeKey = `${labelText}@${Math.round(item.x / 10)},${Math.round(item.y / 10)}`;
+      if (seenLabelKeys.has(dedupeKey)) {
+        continue;
+      }
 
       const textWidth = ctx.measureText(labelText).width;
       const padX = 5;
       const boxW = textWidth + padX * 2;
       const boxH = 16;
-      const bx =
-        item.x + 9 + boxW > width - 8 ? item.x - 9 - boxW : item.x + 9;
-      const by = item.y - boxH / 2;
+
+      // Try 4 placements around the marker: right, left, above, below
+      const candidates: readonly LabelBox[] = [
+        { x: item.x + 10, y: item.y - boxH / 2, w: boxW, h: boxH },
+        { x: item.x - 10 - boxW, y: item.y - boxH / 2, w: boxW, h: boxH },
+        { x: item.x - boxW / 2, y: item.y - 10 - boxH, w: boxW, h: boxH },
+        { x: item.x - boxW / 2, y: item.y + 10, w: boxW, h: boxH },
+      ];
+
+      let chosen: LabelBox | null = null;
+      for (const box of candidates) {
+        if (
+          box.x < 6 ||
+          box.y < 6 ||
+          box.x + box.w > width - 6 ||
+          box.y + box.h > height - 6
+        ) {
+          continue;
+        }
+        if (placedBoxes.some((placed) => boxesOverlap(placed, box, 4))) {
+          continue;
+        }
+        const hitsOtherDot = allProjected.some(
+          (other) =>
+            Math.hypot(other.x - item.x, other.y - item.y) > 4 &&
+            boxHitsPoint(box, other.x, other.y, 6),
+        );
+        if (hitsOtherDot) {
+          continue;
+        }
+        chosen = box;
+        break;
+      }
+
+      if (!chosen) {
+        continue;
+      }
+
+      seenLabelKeys.add(dedupeKey);
+      placedBoxes.push(chosen);
 
       ctx.fillStyle = palette.labelBg;
       ctx.beginPath();
-      ctx.roundRect(bx, by, boxW, boxH, 3);
+      ctx.roundRect(chosen.x, chosen.y, chosen.w, chosen.h, 3);
       ctx.fill();
 
+      ctx.strokeStyle = palette.labelBorder;
+      ctx.lineWidth = 0.75;
+      ctx.stroke();
+
       ctx.fillStyle = palette.labelText;
-      ctx.fillText(labelText, bx + padX, item.y + 0.5);
+      ctx.fillText(labelText, chosen.x + padX, chosen.y + chosen.h / 2 + 0.5);
     }
 
     ctx.restore();
@@ -858,8 +1094,8 @@ export function MtrRouteMap({
     visiblePlots,
   ]);
 
-  const findNearestPoint = useCallback(
-    (clientX: number, clientY: number): ProjectedPoint | null => {
+  const findClusterNear = useCallback(
+    (clientX: number, clientY: number): HoveredCluster | null => {
       const canvas = canvasRef.current;
       if (!canvas) {
         return null;
@@ -868,30 +1104,63 @@ export function MtrRouteMap({
       const x = clientX - rect.left;
       const y = clientY - rect.top;
 
-      let best: ProjectedPoint | null = null;
-      let bestScore = Number.POSITIVE_INFINITY;
-
+      const hits: { readonly item: ProjectedPoint; readonly dist: number }[] =
+        [];
       for (const item of projectedPointsRef.current) {
         const dist = Math.hypot(item.x - x, item.y - y);
-        if (dist > 16) {
-          continue;
-        }
-        // Prefer hop/destination over origin when sharing identical city coords
-        const priorityBias = item.point.kind === "origin" ? 4 : 0;
-        const score = dist + priorityBias;
-        if (score < bestScore) {
-          bestScore = score;
-          best = item;
+        if (dist <= 16) {
+          hits.push({ item, dist });
         }
       }
+      if (hits.length === 0) {
+        return null;
+      }
 
-      return best;
+      hits.sort((a, b) => {
+        const aBias = a.item.point.kind === "origin" ? 4 : 0;
+        const bBias = b.item.point.kind === "origin" ? 4 : 0;
+        return a.dist + aBias - (b.dist + bBias);
+      });
+
+      const primary = hits[0].item;
+      const clustered = hits
+        .filter(
+          (entry) =>
+            Math.hypot(entry.item.x - primary.x, entry.item.y - primary.y) <=
+            12,
+        )
+        .map((entry) => entry.item);
+
+      return {
+        anchorX: primary.x,
+        anchorY: primary.y,
+        items: clustered,
+      };
     },
     [],
   );
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
+    const rect = event.currentTarget.getBoundingClientRect();
+    const px = event.clientX - rect.left;
+    const py = event.clientY - rect.top;
+    touchPointsRef.current.set(event.pointerId, { x: px, y: py });
+
+    if (touchPointsRef.current.size === 2) {
+      const pts = Array.from(touchPointsRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      dragStateRef.current.active = false;
+      pinchStateRef.current = {
+        active: true,
+        startDist: Math.max(dist, 1),
+        startMidX: (pts[0].x + pts[1].x) / 2,
+        startMidY: (pts[0].y + pts[1].y) / 2,
+        origTransform: viewport,
+      };
+      return;
+    }
+
     dragStateRef.current = {
       active: true,
       moved: false,
@@ -903,6 +1172,48 @@ export function MtrRouteMap({
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (touchPointsRef.current.has(event.pointerId)) {
+      touchPointsRef.current.set(event.pointerId, {
+        x: event.clientX - rect.left,
+        y: event.clientY - rect.top,
+      });
+    }
+
+    if (pinchStateRef.current.active && touchPointsRef.current.size === 2) {
+      const pts = Array.from(touchPointsRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const pinch = pinchStateRef.current;
+      const nextZoom = Math.min(
+        MAX_ZOOM,
+        Math.max(
+          MIN_ZOOM,
+          pinch.origTransform.zoom * (dist / pinch.startDist),
+        ),
+      );
+      const ratio = nextZoom / pinch.origTransform.zoom;
+      const startCx = pinch.startMidX - size.width / 2;
+      const startCy = pinch.startMidY - size.height / 2;
+      const midCx = midX - size.width / 2;
+      const midCy = midY - size.height / 2;
+
+      setUserViewport({
+        sig: routeSignature,
+        transform: clampViewport(
+          {
+            zoom: nextZoom,
+            panX: midCx - (startCx - pinch.origTransform.panX) * ratio,
+            panY: midCy - (startCy - pinch.origTransform.panY) * ratio,
+          },
+          size.width,
+          size.height,
+        ),
+      });
+      return;
+    }
+
     const drag = dragStateRef.current;
     if (drag.active) {
       const dx = event.clientX - drag.startX;
@@ -925,16 +1236,22 @@ export function MtrRouteMap({
       return;
     }
 
-    const hit = findNearestPoint(event.clientX, event.clientY);
-    setHoveredProjected(hit);
-    if (hit && hit.point.ttl > 0) {
-      onHoverHop({ nodeId: hit.point.nodeId, ttl: hit.point.ttl });
-    } else if (!hit) {
+    const cluster = findClusterNear(event.clientX, event.clientY);
+    setHoveredCluster(cluster);
+    const primary = cluster?.items.find((item) => item.point.ttl > 0);
+    if (primary) {
+      onHoverHop({ nodeId: primary.point.nodeId, ttl: primary.point.ttl });
+    } else if (!cluster) {
       onHoverHop(null);
     }
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    touchPointsRef.current.delete(event.pointerId);
+    if (touchPointsRef.current.size < 2) {
+      pinchStateRef.current.active = false;
+    }
+
     const drag = dragStateRef.current;
     const wasMoved = drag.moved;
     drag.active = false;
@@ -943,36 +1260,39 @@ export function MtrRouteMap({
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
     if (!wasMoved) {
-      const hit = findNearestPoint(event.clientX, event.clientY);
-      if (hit && hit.point.ttl > 0) {
-        onSelectHop({ nodeId: hit.point.nodeId, ttl: hit.point.ttl });
+      const cluster = findClusterNear(event.clientX, event.clientY);
+      const primary = cluster?.items.find((item) => item.point.ttl > 0);
+      if (primary) {
+        onSelectHop({ nodeId: primary.point.nodeId, ttl: primary.point.ttl });
       }
     }
   };
 
   const handlePointerLeave = () => {
-    if (!dragStateRef.current.active) {
-      setHoveredProjected(null);
+    if (!dragStateRef.current.active && !pinchStateRef.current.active) {
+      setHoveredCluster(null);
       onHoverHop(null);
     }
   };
 
-  const handleWheel = (event: ReactWheelEvent<HTMLCanvasElement>) => {
+  const handleDoubleClick = (event: ReactMouseEvent<HTMLCanvasElement>) => {
     if (size.width <= 0 || size.height <= 0) {
       return;
     }
-    event.preventDefault();
     const rect = event.currentTarget.getBoundingClientRect();
     const mx = event.clientX - rect.left;
     const my = event.clientY - rect.top;
-    const factor = event.deltaY < 0 ? 1.2 : 1 / 1.2;
+    const factor = 1.65;
 
     setUserViewport((prevEntry) => {
       const base =
         prevEntry !== null && prevEntry.sig === routeSignature
           ? prevEntry.transform
           : autoFitViewport;
-      const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, base.zoom * factor));
+      const nextZoom = Math.min(
+        MAX_ZOOM,
+        Math.max(MIN_ZOOM, base.zoom * factor),
+      );
       const scaleRatio = nextZoom / base.zoom;
       const cx = mx - size.width / 2;
       const cy = my - size.height / 2;
@@ -997,13 +1317,18 @@ export function MtrRouteMap({
         prevEntry !== null && prevEntry.sig === routeSignature
           ? prevEntry.transform
           : autoFitViewport;
+      const nextZoom = Math.min(
+        MAX_ZOOM,
+        Math.max(MIN_ZOOM, base.zoom * factor),
+      );
+      const ratio = nextZoom / base.zoom;
       return {
         sig: routeSignature,
         transform: clampViewport(
           {
-            zoom: base.zoom * factor,
-            panX: base.panX * factor,
-            panY: base.panY * factor,
+            zoom: nextZoom,
+            panX: base.panX * ratio,
+            panY: base.panY * ratio,
           },
           size.width,
           size.height,
@@ -1055,27 +1380,28 @@ export function MtrRouteMap({
     });
   };
 
-  // Tooltip anchoring (prevent right/bottom clipping)
+  // Tooltip anchoring (prevent right/bottom clipping, adapt height for clustered multi-route markers)
   const tooltipPos = useMemo(() => {
-    if (!hoveredProjected) {
+    if (!hoveredCluster) {
       return null;
     }
-    const preferLeft = hoveredProjected.x > size.width - 250;
-    const preferAbove = hoveredProjected.y > size.height - 140;
+    const cardW = 248;
+    const estCardH = Math.min(280, 92 + hoveredCluster.items.length * 64);
+    const preferLeft = hoveredCluster.anchorX > size.width - (cardW + 20);
+    const preferAbove = hoveredCluster.anchorY > size.height - (estCardH + 16);
     return {
       left: preferLeft
-        ? Math.max(10, hoveredProjected.x - 236)
-        : Math.min(size.width - 236, hoveredProjected.x + 14),
+        ? Math.max(10, hoveredCluster.anchorX - cardW - 12)
+        : Math.min(size.width - cardW - 10, hoveredCluster.anchorX + 14),
       top: preferAbove
-        ? Math.max(10, hoveredProjected.y - 122)
-        : Math.min(size.height - 122, hoveredProjected.y + 14),
+        ? Math.max(10, hoveredCluster.anchorY - estCardH - 8)
+        : Math.min(
+            Math.max(10, size.height - estCardH - 10),
+            hoveredCluster.anchorY + 14,
+          ),
     };
-  }, [hoveredProjected, size.height, size.width]);
+  }, [hoveredCluster, size.height, size.width]);
 
-  const maxSegCount = visiblePlots.reduce(
-    (max, p) => Math.max(max, p.segments.length),
-    0,
-  );
   const hasDashedSegment = visiblePlots.some((p) =>
     p.segments.some((s) => s.dashed),
   );
@@ -1095,7 +1421,10 @@ export function MtrRouteMap({
       >
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-            <Globe className="size-3.5 text-muted-foreground" aria-hidden="true" />
+            <Globe
+              className="size-3.5 text-muted-foreground"
+              aria-hidden="true"
+            />
             <span>{messages.lg.mapTitle}</span>
           </span>
 
@@ -1173,7 +1502,7 @@ export function MtrRouteMap({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                onClick={() => handleZoomBy(1.3)}
+                onClick={() => handleZoomBy(1.35)}
                 aria-label={messages.lg.mapZoomIn}
                 title={messages.lg.mapZoomIn}
               >
@@ -1183,7 +1512,7 @@ export function MtrRouteMap({
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                onClick={() => handleZoomBy(1 / 1.3)}
+                onClick={() => handleZoomBy(1 / 1.35)}
                 aria-label={messages.lg.mapZoomOut}
                 title={messages.lg.mapZoomOut}
               >
@@ -1230,7 +1559,7 @@ export function MtrRouteMap({
               size="icon-xs"
               onClick={() => {
                 setIsHidden((prev) => !prev);
-                setHoveredProjected(null);
+                setHoveredCluster(null);
               }}
               aria-pressed={isHidden}
               aria-label={isHidden ? messages.lg.mapShow : messages.lg.mapHide}
@@ -1251,8 +1580,8 @@ export function MtrRouteMap({
         <div
           ref={containerRef}
           className={cn(
-            "relative w-full select-none overflow-hidden transition-[height] duration-200",
-            isExpanded ? "h-[380px] sm:h-[480px]" : "h-[240px] sm:h-[350px]",
+            "relative w-full select-none overflow-hidden",
+            isExpanded ? "h-[340px] sm:h-[430px]" : "h-[240px] sm:h-[330px]",
           )}
         >
           <canvas
@@ -1262,10 +1591,10 @@ export function MtrRouteMap({
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
             onPointerLeave={handlePointerLeave}
-            onWheel={handleWheel}
+            onDoubleClick={handleDoubleClick}
             className={cn(
               "block h-full w-full touch-none",
-              hoveredProjected
+              hoveredCluster
                 ? "cursor-pointer"
                 : "cursor-grab active:cursor-grabbing",
             )}
@@ -1294,7 +1623,7 @@ export function MtrRouteMap({
             </div>
           ) : null}
 
-          {totalGeolocatedPoints === 0 ? (
+          {totalLocatedHops === 0 ? (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/40 px-4 text-center backdrop-blur-[1px]">
               <span className="rounded-md border border-border bg-card/90 px-3 py-1.5 font-mono text-xs text-muted-foreground shadow-xs">
                 {messages.lg.mapNoGeoData}
@@ -1302,77 +1631,79 @@ export function MtrRouteMap({
             </div>
           ) : null}
 
-          {/* Hover Floating Tooltip */}
-          {hoveredProjected && tooltipPos ? (
+          {/* Hover Floating Tooltip (aggregates overlapping markers from multiple routes) */}
+          {hoveredCluster && tooltipPos ? (
             <div
               style={{ left: tooltipPos.left, top: tooltipPos.top }}
-              className="pointer-events-none absolute z-10 w-56 rounded-lg border border-border bg-popover/95 p-2.5 text-xs text-popover-foreground shadow-md backdrop-blur-sm"
+              className="pointer-events-none absolute z-10 w-62 rounded-lg border border-border bg-popover/95 p-2.5 text-xs text-popover-foreground shadow-md backdrop-blur-sm"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold">
-                  <span
-                    className="size-2 rounded-full"
-                    style={{ backgroundColor: hoveredProjected.point.color }}
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {hoveredProjected.point.kind === "origin"
-                      ? messages.lg.mapOrigin
-                      : `${messages.lg.mapHopPrefix} #${hoveredProjected.point.ttl}`}
-                  </span>
-                </span>
-                <span className="truncate font-mono text-[10px] text-muted-foreground">
-                  {hoveredProjected.point.nodeName}
-                </span>
+              <div className="font-medium text-foreground">
+                {formatGeoLabel(hoveredCluster.items[0].point.geo)}
               </div>
 
-              <div className="mt-1 font-medium text-foreground">
-                {formatGeoLabel(hoveredProjected.point.geo)}
-              </div>
+              <div className="mt-1.5 divide-y divide-border/70">
+                {hoveredCluster.items.slice(0, 3).map(({ point }) => (
+                  <div key={point.id} className="space-y-1 py-1.5 first:pt-0 last:pb-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold">
+                        <span
+                          className="size-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: point.color }}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {point.kind === "origin"
+                            ? messages.lg.mapOrigin
+                            : `${messages.lg.mapHopPrefix} #${point.ttl}`}
+                        </span>
+                      </span>
+                      <span className="truncate font-mono text-[10px] text-muted-foreground">
+                        {point.nodeName}
+                      </span>
+                    </div>
 
-              {hoveredProjected.point.host ? (
-                <div className="mt-1.5 space-y-1 border-t border-border/70 pt-1.5 font-mono text-[11px]">
-                  <div className="truncate text-foreground">
-                    {hoveredProjected.point.host.hostname ??
-                      hoveredProjected.point.host.ip}
+                    {point.host ? (
+                      <div className="space-y-0.5 font-mono text-[11px]">
+                        <div className="truncate text-foreground">
+                          {point.host.hostname ?? point.host.ip}
+                        </div>
+                        {point.host.hostname ? (
+                          <div className="truncate text-[10px] text-muted-foreground tabular-nums">
+                            {point.host.ip}
+                          </div>
+                        ) : null}
+                        {point.host.asn !== undefined && point.host.asn > 0 ? (
+                          <div className="truncate text-[10px] text-muted-foreground tabular-nums">
+                            AS{point.host.asn}
+                            {point.host.asnOrg ? ` · ${point.host.asnOrg}` : ""}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {point.hop ? (
+                      <div className="flex items-center justify-between font-mono text-[11px] tabular-nums">
+                        <span className="text-foreground">
+                          {messages.lg.mtrColAvg}{" "}
+                          {formatRttMs(point.hop.avgMs)}
+                        </span>
+                        <span
+                          className={cn(
+                            "font-medium",
+                            point.hop.lossPct >= 50
+                              ? "text-rose-600 dark:text-rose-400"
+                              : point.hop.lossPct > 0
+                                ? "text-amber-600 dark:text-amber-400"
+                                : "text-emerald-600 dark:text-emerald-400",
+                          )}
+                        >
+                          {formatLossPct(point.hop.lossPct)}
+                        </span>
+                      </div>
+                    ) : null}
                   </div>
-                  {hoveredProjected.point.host.hostname ? (
-                    <div className="truncate text-[10px] text-muted-foreground tabular-nums">
-                      {hoveredProjected.point.host.ip}
-                    </div>
-                  ) : null}
-                  {hoveredProjected.point.host.asn !== undefined &&
-                  hoveredProjected.point.host.asn > 0 ? (
-                    <div className="truncate text-[10px] text-muted-foreground tabular-nums">
-                      AS{hoveredProjected.point.host.asn}
-                      {hoveredProjected.point.host.asnOrg
-                        ? ` · ${hoveredProjected.point.host.asnOrg}`
-                        : ""}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {hoveredProjected.point.hop ? (
-                <div className="mt-1.5 flex items-center justify-between border-t border-border/70 pt-1.5 font-mono text-[11px] tabular-nums">
-                  <span className="text-foreground">
-                    {messages.lg.mtrColAvg}{" "}
-                    {formatRttMs(hoveredProjected.point.hop.avgMs)}
-                  </span>
-                  <span
-                    className={cn(
-                      "font-medium",
-                      hoveredProjected.point.hop.lossPct >= 50
-                        ? "text-rose-600 dark:text-rose-400"
-                        : hoveredProjected.point.hop.lossPct > 0
-                          ? "text-amber-600 dark:text-amber-400"
-                          : "text-emerald-600 dark:text-emerald-400",
-                    )}
-                  >
-                    {formatLossPct(hoveredProjected.point.hop.lossPct)}
-                  </span>
-                </div>
-              ) : null}
+                ))}
+              </div>
             </div>
           ) : null}
         </div>

@@ -1,4 +1,4 @@
-declare module "world-atlas/countries-110m.json" {
+declare module "world-atlas/countries-50m.json" {
   import type { GeometryCollection, Topology } from "topojson-specification";
 
   type WorldAtlasObjects = {

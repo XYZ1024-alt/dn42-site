@@ -13,7 +13,7 @@ export function SiteFooter({ networkName, asn, contacts }: SiteFooterProps) {
   const telegram = contacts.find((c) => c.type === "telegram") ?? contacts[0];
 
   return (
-    <footer className="mt-16 border-t border-border/80 bg-card/40">
+    <footer className="mt-auto border-t border-border/80 bg-card/40">
       <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-6 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
         <div className="flex flex-wrap items-center gap-2">
           <Network className="size-3.5 text-foreground/70" aria-hidden="true" />

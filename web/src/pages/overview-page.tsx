@@ -8,8 +8,8 @@ import {
   Server,
   Terminal,
 } from "lucide-react";
-import type { ApiClientError } from "@/api/client";
-import type { InfoResponse, StatusResponse } from "@/api/schemas";
+import { Link } from "wouter";
+import { useNetworkInfo, useNetworkStatus } from "@/api/client";
 import { CopyButton } from "@/components/common/copy-button";
 import { NodeHealthPill } from "@/components/common/status-pill";
 import { Badge } from "@/components/ui/badge";
@@ -17,27 +17,18 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useLocale } from "@/context/use-locale";
 import { formatCount, formatLatency } from "@/lib/format";
+import { buildStatusPath, preloadRoutePage, ROUTES } from "@/routes";
 
-interface OverviewSectionProps {
-  readonly info: InfoResponse | undefined;
-  readonly status: StatusResponse | undefined;
-  readonly infoLoading: boolean;
-  readonly statusLoading: boolean;
-  readonly infoError: ApiClientError | undefined;
-  readonly onRetryInfo: () => void;
-  readonly onSelectNode: (nodeId: string) => void;
-}
-
-export function OverviewSection({
-  info,
-  status,
-  infoLoading,
-  statusLoading,
-  infoError,
-  onRetryInfo,
-  onSelectNode,
-}: OverviewSectionProps) {
+export function OverviewPage() {
   const { locale, messages } = useLocale();
+  const {
+    data: info,
+    error: infoError,
+    isLoading: infoLoading,
+    mutate: refreshInfo,
+  } = useNetworkInfo();
+  const { data: status, isLoading: statusLoading } = useNetworkStatus();
+
   const network = info?.network;
   const summary = status?.summary;
 
@@ -45,9 +36,8 @@ export function OverviewSection({
 
   return (
     <section
-      id="overview"
       aria-labelledby="overview-heading"
-      className="relative overflow-hidden border-b border-border/80"
+      className="relative overflow-hidden"
     >
       <div
         aria-hidden="true"
@@ -65,7 +55,9 @@ export function OverviewSection({
               type="button"
               variant="outline"
               size="xs"
-              onClick={onRetryInfo}
+              onClick={() => {
+                void refreshInfo();
+              }}
             >
               <RefreshCw className="size-3" aria-hidden="true" />
               {messages.common.retry}
@@ -140,16 +132,24 @@ export function OverviewSection({
 
           <div className="flex flex-wrap items-center gap-2">
             <Button asChild size="sm">
-              <a href="#looking-glass">
+              <Link
+                href={ROUTES.lookingGlass}
+                onPointerEnter={() => preloadRoutePage("lookingGlass")}
+                onFocus={() => preloadRoutePage("lookingGlass")}
+              >
                 <Terminal className="size-3.5" aria-hidden="true" />
                 <span>{messages.overview.jumpLookingGlass}</span>
-              </a>
+              </Link>
             </Button>
             <Button asChild variant="outline" size="sm">
-              <a href="#peering">
+              <Link
+                href={ROUTES.peering}
+                onPointerEnter={() => preloadRoutePage("peering")}
+                onFocus={() => preloadRoutePage("peering")}
+              >
                 <span>{messages.overview.jumpPeering}</span>
                 <ArrowUpRight className="size-3.5" aria-hidden="true" />
-              </a>
+              </Link>
             </Button>
           </div>
         </div>
@@ -244,11 +244,12 @@ export function OverviewSection({
                 (peer) => peer.state === "established",
               ).length;
               return (
-                <button
+                <Link
                   key={node.id}
-                  type="button"
-                  onClick={() => onSelectNode(node.id)}
-                  className="group flex cursor-pointer items-center justify-between gap-4 rounded-lg border border-border bg-card/85 px-4 py-3 text-left transition-colors hover:border-foreground/30 hover:bg-card"
+                  href={buildStatusPath(node.id)}
+                  onPointerEnter={() => preloadRoutePage("status")}
+                  onFocus={() => preloadRoutePage("status")}
+                  className="group flex items-center justify-between gap-4 rounded-lg border border-border bg-card/85 px-4 py-3 text-left transition-colors hover:border-foreground/30 hover:bg-card"
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -289,7 +290,7 @@ export function OverviewSection({
                         : formatLatency(node.latencyMs)}
                     </span>
                   </div>
-                </button>
+                </Link>
               );
             })
           )}

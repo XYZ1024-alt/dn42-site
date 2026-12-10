@@ -1,7 +1,8 @@
 import type { ApiClientError } from "@/api/client";
 import type { NodeHealth, PeerState } from "@/api/schemas";
+import type { Locale } from "./config";
 
-export type Locale = "en" | "zh-CN";
+export type { Locale };
 
 export interface Messages {
   readonly nav: {

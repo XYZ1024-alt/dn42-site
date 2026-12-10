@@ -4,8 +4,8 @@ import type { Locale, Messages } from "@/i18n/types";
 export interface LocaleContextValue {
   readonly locale: Locale;
   readonly messages: Messages;
+  readonly isPending: boolean;
   readonly setLocale: (next: Locale) => void;
-  readonly toggleLocale: () => void;
 }
 
 export const LocaleContext = createContext<LocaleContextValue | null>(null);

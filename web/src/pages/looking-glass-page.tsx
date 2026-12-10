@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -23,6 +25,8 @@ import {
 import {
   queryLgRoute,
   streamLgCommand,
+  useNetworkInfo,
+  useNetworkStatus,
   type ApiClientError,
 } from "@/api/client";
 import type {
@@ -31,23 +35,27 @@ import type {
   LgStreamLine,
   LgStreamMeta,
   LgTool,
-  NodeInfo,
   NodeStatus,
   RouteEntry,
 } from "@/api/schemas";
 import { CopyButton } from "@/components/common/copy-button";
-import { MtrLivePanel } from "@/components/sections/mtr-live-panel";
+import { MtrLivePanel } from "@/components/looking-glass/mtr-live-panel";
 import {
   MtrResultView,
   type MtrNodeTabItem,
-} from "@/components/sections/mtr-result-view";
-import { MtrRouteMap } from "@/components/sections/mtr-route-map";
+} from "@/components/looking-glass/mtr-result-view";
 import {
   getRoutePalette,
   type HighlightedHopRef,
   type MtrNodeRunState,
   type StreamPhase,
-} from "@/components/sections/mtr-types";
+} from "@/components/looking-glass/mtr-types";
+import { Skeleton } from "@/components/ui/skeleton";
+
+const loadMtrRouteMap = () => import("@/components/looking-glass/mtr-route-map");
+const MtrRouteMap = lazy(() =>
+  loadMtrRouteMap().then((mod) => ({ default: mod.MtrRouteMap })),
+);
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -62,11 +70,6 @@ import {
 import { useLocale } from "@/context/use-locale";
 import { formatDurationMs, formatTimestamp } from "@/lib/format";
 import { cn } from "@/lib/utils";
-
-interface LookingGlassSectionProps {
-  readonly nodes: readonly NodeInfo[];
-  readonly nodeStatuses: readonly NodeStatus[];
-}
 
 type RouteViewMode = "structured" | "raw";
 
@@ -378,11 +381,13 @@ function StreamTerminalPanel({
   );
 }
 
-export function LookingGlassSection({
-  nodes,
-  nodeStatuses,
-}: LookingGlassSectionProps) {
+export function LookingGlassPage() {
   const { locale, messages } = useLocale();
+  const { data: info } = useNetworkInfo();
+  const { data: status } = useNetworkStatus();
+
+  const nodes = useMemo(() => info?.nodes ?? [], [info]);
+  const nodeStatuses = useMemo(() => status?.nodes ?? [], [status]);
 
   const statusMap = useMemo(() => {
     const map = new Map<string, NodeStatus>();
@@ -781,7 +786,11 @@ export function LookingGlassSection({
     setTool(nextTool);
     setApiError(null);
     setValidationError(null);
-    if (nextTool !== "mtr" && selectedNodeId === "all") {
+    if (nextTool === "mtr") {
+      void loadMtrRouteMap().catch((error: Error) => {
+        console.error("[lg] Failed to preload MTR route map:", error);
+      });
+    } else if (selectedNodeId === "all") {
       setSelectedNodeId(firstSingleNodeId);
     }
   };
@@ -860,19 +869,18 @@ export function LookingGlassSection({
   return (
     <section
       ref={sectionRef}
-      id="looking-glass"
       aria-labelledby="lg-heading"
-      className="mx-auto max-w-6xl px-4 pt-6 pb-8 sm:px-6"
+      className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10"
     >
-      <h2
+      <h1
         id="lg-heading"
-        className="text-xl font-semibold tracking-tight text-foreground"
+        className="text-2xl font-semibold tracking-tight text-foreground"
       >
         {messages.lg.title}
-      </h2>
+      </h1>
 
       {/* Controls Card */}
-      <Card className="mt-3 gap-0 py-0 shadow-2xs">
+      <Card className="mt-5 gap-0 py-0 shadow-2xs">
         <CardContent className="p-3.5 sm:p-4">
           <form onSubmit={handleRun} className="space-y-2.5">
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
@@ -1240,13 +1248,17 @@ export function LookingGlassSection({
               ) : null}
 
               {completedMtrRuns.length > 0 ? (
-                <MtrRouteMap
-                  runs={completedMtrRuns}
-                  nodeOrder={nodeOrder}
-                  highlightedHop={activeHighlightedHop}
-                  onHoverHop={setHoveredHop}
-                  onSelectHop={handleMapSelectHop}
-                />
+                <Suspense
+                  fallback={<Skeleton className="h-[374px] w-full rounded-lg" />}
+                >
+                  <MtrRouteMap
+                    runs={completedMtrRuns}
+                    nodeOrder={nodeOrder}
+                    highlightedHop={activeHighlightedHop}
+                    onHoverHop={setHoveredHop}
+                    onSelectHop={handleMapSelectHop}
+                  />
+                </Suspense>
               ) : null}
 
               {completedMtrRuns.length > 0 && activeMtrRun?.result ? (

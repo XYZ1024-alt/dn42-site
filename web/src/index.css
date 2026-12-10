@@ -136,10 +136,6 @@
   body {
     @apply bg-background text-foreground font-sans;
   }
-
-  section[id] {
-    scroll-margin-top: 4.5rem;
-  }
 }
 
 .terminal-surface {
