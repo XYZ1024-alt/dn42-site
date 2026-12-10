@@ -460,6 +460,102 @@ func TestIPDBEnricher_GracefulMissingAndPointerValidation(t *testing.T) {
 	}
 }
 
+func TestGeoFallbackPriorityAndAnycastProtection(t *testing.T) {
+	strPtr := func(s string) *string { return &s }
+
+	// 1. Deployed country fallback when IPDB lacks exact location.
+	countryRes := ipdb.Result{
+		IP: "172.20.17.65",
+		Records: map[string]ipdb.Match{
+			"city": {
+				Data: ipdb.Record{
+					"country": map[string]any{
+						"iso_code": "US",
+						"names":    map[string]any{"en": "United States"},
+					},
+					"registered_country": map[string]any{
+						"iso_code": "CN",
+						"names":    map[string]any{"en": "China"},
+					},
+				},
+			},
+		},
+	}
+	enr := ExtractHostEnrichment(countryRes)
+	if enr.Geo != nil {
+		t.Fatalf("expected nil exact Geo when location is absent, got %+v", enr.Geo)
+	}
+	host := &model.LGStreamMTRHost{IP: "172.20.17.65"}
+	resolved := resolveBestHostGeo(host, enr, nil)
+	if resolved == nil || resolved.CountryCode != "US" {
+		t.Fatalf("expected deployed country US fallback, got %+v", resolved)
+	}
+
+	// 2. Hostname PoP/IATA code takes precedence over coarse country/registered_country.
+	hostWithPop := &model.LGStreamMTRHost{
+		IP:       "172.20.129.1",
+		Hostname: strPtr("fra1.burble.dn42"),
+	}
+	regOnly := ExtractHostEnrichment(ipdb.Result{
+		IP: "172.20.129.1",
+		Records: map[string]ipdb.Match{
+			"city": {
+				Data: ipdb.Record{
+					"registered_country": map[string]any{
+						"iso_code": "GB",
+						"names":    map[string]any{"en": "United Kingdom"},
+					},
+				},
+			},
+		},
+	})
+	popResolved := resolveBestHostGeo(hostWithPop, regOnly, nil)
+	if popResolved == nil || popResolved.City != "Frankfurt" || popResolved.CountryCode != "DE" {
+		t.Fatalf("expected hostname PoP Frankfurt/DE, got %+v", popResolved)
+	}
+
+	// 3. Non-anycast host without hostname or deployed country falls back to registered_country.
+	hostNoName := &model.LGStreamMTRHost{IP: "172.20.129.1"}
+	regResolved := resolveBestHostGeo(hostNoName, regOnly, nil)
+	if regResolved == nil || regResolved.CountryCode != "GB" {
+		t.Fatalf("expected registered_country GB fallback, got %+v", regResolved)
+	}
+
+	// 4. Anycast record must NOT fabricate a single registered_country location.
+	anycastEnr := ExtractHostEnrichment(ipdb.Result{
+		IP: "172.20.0.53",
+		Records: map[string]ipdb.Match{
+			"city": {
+				Data: ipdb.Record{
+					"dn42": map[string]any{
+						"anycast": "published",
+					},
+					"registered_country": map[string]any{
+						"iso_code": "DE",
+						"names":    map[string]any{"en": "Germany"},
+					},
+				},
+			},
+		},
+	})
+	if got := resolveBestHostGeo(&model.LGStreamMTRHost{IP: "172.20.0.53", Hostname: strPtr("anycast.dn42")}, anycastEnr, nil); got != nil {
+		t.Fatalf("expected nil geo for anycast without exact location or PoP hostname, got %+v", got)
+	}
+
+	// 5. Hostname PoP parser handles real DN42 hostnames and rejects generic words.
+	if g := inferGeoFromHostname("us-sjc.xyz1024.dn42"); g == nil || g.City != "San Jose" {
+		t.Fatalf("inferGeoFromHostname(us-sjc.xyz1024.dn42) = %+v, want San Jose", g)
+	}
+	if g := inferGeoFromHostname("hk.xyz1024.dn42"); g == nil || g.City != "Hong Kong" {
+		t.Fatalf("inferGeoFromHostname(hk.xyz1024.dn42) = %+v, want Hong Kong", g)
+	}
+	for _, nonPop := range []string{"anycast.dn42", "dns1.example.dn42", "core-transit.dn42", "router.dn42"} {
+		if g := inferGeoFromHostname(nonPop); g != nil {
+			t.Errorf("inferGeoFromHostname(%q) = %+v, want nil", nonPop, g)
+		}
+	}
+}
+
 func TestParseXmtrUpload(t *testing.T) {
 	// Realistic Alice39s/xmtr --json fixture: target/destination masked to /24, family as integer 4,
 	// hop 1 omits mpls (skip_serializing_if = Vec::is_empty), hop 2 has MPLS stack, hop 3 is silent.

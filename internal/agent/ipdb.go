@@ -24,9 +24,12 @@ type MTREnricher interface {
 
 // HostEnrichment holds geographic and ASN organization fields extracted from a DN42-IPDB lookup.
 type HostEnrichment struct {
-	ASN    *uint32
-	ASNOrg string
-	Geo    *model.GeoPoint
+	ASN        *uint32
+	ASNOrg     string
+	Geo        *model.GeoPoint
+	CountryGeo *model.GeoPoint
+	RegGeo     *model.GeoPoint
+	Anycast    bool
 }
 
 // IPDBEnricher reads the local DN42-IPDB bundle shared with xmtr without performing network I/O.
@@ -66,9 +69,6 @@ func (e *IPDBEnricher) EnrichMTR(mtr *model.LGStreamMTR) {
 
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	if e.db == nil {
-		return
-	}
 
 	cache := make(map[string]HostEnrichment)
 	for i := range mtr.Hops {
@@ -79,33 +79,73 @@ func (e *IPDBEnricher) EnrichMTR(mtr *model.LGStreamMTR) {
 				continue
 			}
 
-			enriched, seen := cache[ip]
-			if !seen {
-				if res, err := e.db.Lookup(ip); err == nil {
-					enriched = ExtractHostEnrichment(res)
+			var enriched HostEnrichment
+			if e.db != nil {
+				var seen bool
+				enriched, seen = cache[ip]
+				if !seen {
+					if res, err := e.db.Lookup(ip); err == nil {
+						enriched = ExtractHostEnrichment(res)
+					}
+					cache[ip] = enriched
 				}
-				cache[ip] = enriched
-			}
 
-			if host.ASN == nil && enriched.ASN != nil {
-				asnVal := *enriched.ASN
-				host.ASN = &asnVal
-			}
-			if enriched.ASNOrg != "" {
-				host.ASNOrg = enriched.ASNOrg
-			} else if host.ASN != nil {
-				if info, ok := e.db.LookupASN(*host.ASN); ok && info.AsName != nil {
-					if name := strings.TrimSpace(*info.AsName); name != "" {
-						host.ASNOrg = name
+				if host.ASN == nil && enriched.ASN != nil {
+					asnVal := *enriched.ASN
+					host.ASN = &asnVal
+				}
+				if enriched.ASNOrg != "" {
+					host.ASNOrg = enriched.ASNOrg
+				} else if host.ASN != nil {
+					if info, ok := e.db.LookupASN(*host.ASN); ok && info.AsName != nil {
+						if name := strings.TrimSpace(*info.AsName); name != "" {
+							host.ASNOrg = name
+						}
 					}
 				}
 			}
-			if enriched.Geo != nil {
-				geoCopy := *enriched.Geo
+
+			resolvedGeo := resolveBestHostGeo(host, enriched, e.db)
+			if resolvedGeo != nil {
+				geoCopy := *resolvedGeo
 				host.Geo = &geoCopy
 			}
 		}
 	}
+}
+
+// resolveBestHostGeo selects the most specific valid geographic point for a hop:
+// 1. Exact city-level coordinates from DN42-IPDB (`location.latitude/longitude`).
+// 2. Standard PoP/IATA city code in the hop's PTR hostname (e.g. `fra1.burble.dn42`).
+// 3. Deployed prefix country from DN42-IPDB (`country.iso_code`).
+// 4. Non-anycast registered country from DN42-IPDB (`registered_country` or single-country ASN).
+func resolveBestHostGeo(host *model.LGStreamMTRHost, enriched HostEnrichment, db *ipdb.Database) *model.GeoPoint {
+	if enriched.Geo != nil {
+		return enriched.Geo
+	}
+	if host.Hostname != nil {
+		if popGeo := inferGeoFromHostname(*host.Hostname); popGeo != nil {
+			return popGeo
+		}
+	}
+	if enriched.CountryGeo != nil {
+		return enriched.CountryGeo
+	}
+	if enriched.Anycast {
+		return nil
+	}
+	if enriched.RegGeo != nil {
+		return enriched.RegGeo
+	}
+	if db != nil && host.ASN != nil {
+		if info, ok := db.LookupASN(*host.ASN); ok && len(info.RegisteredCountries) == 1 {
+			rc := info.RegisteredCountries[0]
+			if geo := lookupCountryCentroid(rc.ISOCode, rc.Names["en"]); geo != nil {
+				return geo
+			}
+		}
+	}
+	return nil
 }
 
 // Close releases any opened DN42-IPDB database readers.
@@ -271,8 +311,9 @@ func isValidHexVersion(v string) bool {
 	return true
 }
 
-// ExtractHostEnrichment parses ASN, ASNOrg, and GeoPoint from a DN42-IPDB lookup result.
-// Geo is only returned when real valid non-(0,0) coordinates exist.
+// ExtractHostEnrichment parses ASN, ASNOrg, and GeoPoint tiers from a DN42-IPDB lookup result.
+// Exact city Geo is only returned when real valid non-(0,0) coordinates exist; country-level
+// fallback coordinates are populated separately in CountryGeo and RegGeo.
 func ExtractHostEnrichment(res ipdb.Result) HostEnrichment {
 	var out HostEnrichment
 
@@ -283,13 +324,76 @@ func ExtractHostEnrichment(res ipdb.Result) HostEnrichment {
 		if org, ok := asString(asnMatch.Data["autonomous_system_organization"]); ok {
 			out.ASNOrg = strings.TrimSpace(org)
 		}
+		if isAnycastRecord(asnMatch.Data) {
+			out.Anycast = true
+		}
 	}
 
 	if cityMatch, ok := res.Records["city"]; ok {
 		out.Geo = extractGeoPoint(cityMatch.Data)
+		if out.CountryGeo == nil {
+			out.CountryGeo = extractCountryGeo(cityMatch.Data, "country")
+		}
+		if out.RegGeo == nil {
+			out.RegGeo = extractCountryGeo(cityMatch.Data, "registered_country")
+		}
+		if isAnycastRecord(cityMatch.Data) {
+			out.Anycast = true
+		}
+	}
+
+	if countryMatch, ok := res.Records["country"]; ok {
+		if out.CountryGeo == nil {
+			out.CountryGeo = extractCountryGeo(countryMatch.Data, "country")
+		}
+		if out.RegGeo == nil {
+			out.RegGeo = extractCountryGeo(countryMatch.Data, "registered_country")
+		}
+		if isAnycastRecord(countryMatch.Data) {
+			out.Anycast = true
+		}
 	}
 
 	return out
+}
+
+func isAnycastRecord(data ipdb.Record) bool {
+	dn42Map, ok := asMap(data["dn42"])
+	if !ok {
+		return false
+	}
+	if anycast, ok := asString(dn42Map["anycast"]); ok {
+		val := strings.ToLower(strings.TrimSpace(anycast))
+		if val == "published" || val == "observed" || val == "true" {
+			return true
+		}
+	}
+	if types, ok := dn42Map["network_types"].([]any); ok {
+		for _, item := range types {
+			if s, ok := asString(item); ok && strings.EqualFold(strings.TrimSpace(s), "anycast") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractCountryGeo(data ipdb.Record, field string) *model.GeoPoint {
+	countryMap, ok := asMap(data[field])
+	if !ok {
+		return nil
+	}
+	iso, ok := asString(countryMap["iso_code"])
+	if !ok || strings.TrimSpace(iso) == "" {
+		return nil
+	}
+	var enName string
+	if names, ok := asMap(countryMap["names"]); ok {
+		if en, ok := asString(names["en"]); ok {
+			enName = strings.TrimSpace(en)
+		}
+	}
+	return lookupCountryCentroid(iso, enName)
 }
 
 func extractGeoPoint(data ipdb.Record) *model.GeoPoint {
