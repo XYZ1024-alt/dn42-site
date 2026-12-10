@@ -1,16 +1,5 @@
-import type { ComponentType } from "react";
-import {
-  FlagBr,
-  FlagCn,
-  FlagFr,
-  FlagHk,
-  FlagJp,
-  FlagKr,
-  FlagRu,
-  FlagTw,
-  FlagUs,
-} from "@sankyu/react-circle-flags";
 import { Check, Languages, Loader2 } from "lucide-react";
+import { CountryFlag } from "@/components/common/country-flag";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -19,28 +8,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useLocale } from "@/context/use-locale";
-import { LOCALES, type FlagAlpha2Code } from "@/i18n/config";
+import { LOCALES } from "@/i18n/config";
 import { preloadMessages } from "@/i18n/loader";
 import { cn } from "@/lib/utils";
-
-interface FlagIconProps {
-  readonly width?: number;
-  readonly height?: number;
-  readonly className?: string;
-  readonly "aria-hidden"?: boolean;
-}
-
-const FLAG_COMPONENTS: Record<FlagAlpha2Code, ComponentType<FlagIconProps>> = {
-  BR: FlagBr,
-  CN: FlagCn,
-  TW: FlagTw,
-  HK: FlagHk,
-  US: FlagUs,
-  JP: FlagJp,
-  KR: FlagKr,
-  RU: FlagRu,
-  FR: FlagFr,
-};
 
 export function I18nSwitch() {
   const { locale, messages, isPending, setLocale } = useLocale();
@@ -72,7 +42,6 @@ export function I18nSwitch() {
         className="min-w-48"
       >
         {LOCALES.map((item) => {
-          const FlagComponent = FLAG_COMPONENTS[item.alpha2Code];
           const isActive = locale === item.key;
 
           return (
@@ -86,11 +55,10 @@ export function I18nSwitch() {
                 isActive && "bg-accent/70 font-medium text-foreground",
               )}
             >
-              <FlagComponent
-                width={20}
-                height={20}
-                className="size-5 shrink-0"
-                aria-hidden={true}
+              <CountryFlag
+                countryCode={item.alpha2Code}
+                size={20}
+                className="size-5"
               />
               <span className="flex-1 truncate">{item.name}</span>
               {isActive ? (

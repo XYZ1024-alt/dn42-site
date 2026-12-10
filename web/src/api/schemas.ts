@@ -163,6 +163,7 @@ export const nodeStatusSchema = z.object({
   id: z.string(),
   name: z.string(),
   region: z.string(),
+  countryCode: z.string(),
   role: z.string(),
   status: nodeHealthSchema.catch("offline"),
   error: z.string(),

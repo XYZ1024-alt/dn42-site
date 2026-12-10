@@ -49,6 +49,7 @@ function createSampleStatusPayload() {
         id: "hk",
         name: "Hong Kong",
         region: "APAC",
+        countryCode: "HK",
         role: "primary",
         status: "online",
         error: "",

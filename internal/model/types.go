@@ -105,6 +105,7 @@ type NodeStatus struct {
 	ID            string      `json:"id"`
 	Name          string      `json:"name"`
 	Region        string      `json:"region"`
+	CountryCode   string      `json:"countryCode"`
 	Role          string      `json:"role"`
 	Status        string      `json:"status"`
 	Error         string      `json:"error"`

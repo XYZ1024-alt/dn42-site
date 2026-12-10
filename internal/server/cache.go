@@ -159,12 +159,13 @@ func (a *StatusAggregator) collect(parentCtx context.Context) model.StatusRespon
 
 func (a *StatusAggregator) fetchSingleNode(ctx context.Context, node NodeConfig) model.NodeStatus {
 	base := model.NodeStatus{
-		ID:        node.ID,
-		Name:      node.Name,
-		Region:    node.Region,
-		Role:      node.Role,
-		EbgpPeers: []model.EbgpPeer{},
-		IbgpPeers: []model.IbgpPeer{},
+		ID:          node.ID,
+		Name:        node.Name,
+		Region:      node.Region,
+		CountryCode: node.CountryCode,
+		Role:        node.Role,
+		EbgpPeers:   []model.EbgpPeer{},
+		IbgpPeers:   []model.IbgpPeer{},
 	}
 
 	agentResp, latencyMs, err := a.provider.FetchStatus(ctx, node)

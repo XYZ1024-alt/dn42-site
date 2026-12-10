@@ -11,6 +11,7 @@ import {
 import { Link } from "wouter";
 import { useNetworkInfo, useNetworkStatus } from "@/api/client";
 import { CopyButton } from "@/components/common/copy-button";
+import { CountryFlag } from "@/components/common/country-flag";
 import { NodeHealthPill } from "@/components/common/status-pill";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -253,6 +254,11 @@ export function OverviewPage() {
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
+                      <CountryFlag
+                        countryCode={node.countryCode}
+                        size={18}
+                        className="size-[18px]"
+                      />
                       <span className="text-sm font-semibold text-foreground">
                         {node.name}
                       </span>

@@ -115,6 +115,7 @@ describe("statusResponseSchema", () => {
           id: "sg",
           name: "Singapore",
           region: "APAC",
+          countryCode: "SG",
           role: "edge",
           status: "maintenance",
           error: "",
@@ -143,6 +144,7 @@ describe("statusResponseSchema", () => {
       ],
     });
 
+    expect(parsed.nodes[0]?.countryCode).toBe("SG");
     expect(parsed.nodes[0]?.status).toBe("offline");
     expect(parsed.nodes[0]?.ebgpPeers[0]?.state).toBe("unknown");
     expect(parsed.nodes[0]?.ibgpPeers).toEqual([]);

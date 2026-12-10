@@ -130,6 +130,9 @@ func TestMockServerEndToEnd(t *testing.T) {
 	if status.Nodes[0].ID != "us-sjc" || status.Nodes[1].ID != "hk" {
 		t.Errorf("unexpected node ordering: %s, %s", status.Nodes[0].ID, status.Nodes[1].ID)
 	}
+	if status.Nodes[0].CountryCode != "US" || status.Nodes[1].CountryCode != "HK" {
+		t.Errorf("unexpected node country codes: %q, %q", status.Nodes[0].CountryCode, status.Nodes[1].CountryCode)
+	}
 
 	// 4. POST /api/v1/lg/route with .dn42 domain
 	rec = httptest.NewRecorder()
