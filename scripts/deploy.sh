@@ -138,6 +138,12 @@ build_all() {
     command -v pnpm >/dev/null 2>&1 || { echo "pnpm not found in PATH" >&2; exit 1; }
     command -v go >/dev/null 2>&1 || { echo "go not found in PATH" >&2; exit 1; }
 
+    # Resolve build version before syncing frontend artifacts into tracked internal/webui/dist/
+    local version
+    version="$(resolve_build_version)"
+    local ldflags="-s -w -X main.version=${version}"
+    echo "==> Using build version: ${version}"
+
     if [ ! -d "${web_dir}/node_modules" ]; then
         echo "==> Installing frontend dependencies"
         if [ -f "${web_dir}/pnpm-lock.yaml" ]; then
@@ -159,11 +165,6 @@ build_all() {
     mkdir -p "$embed_dir"
     find "$embed_dir" -mindepth 1 -maxdepth 1 ! -name '.gitkeep' -exec rm -rf {} +
     cp -R "${web_dir}/dist/." "$embed_dir/"
-
-    local version
-    version="$(resolve_build_version)"
-    local ldflags="-s -w -X main.version=${version}"
-    echo "==> Using build version: ${version}"
 
     mkdir -p "$dist_dir"
     echo "==> Cross-compiling dn42-server (linux/amd64)"

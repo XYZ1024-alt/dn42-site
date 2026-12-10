@@ -71,6 +71,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Resolve build version
+        id: version
+        run: |
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="$(git describe --tags --always --dirty 2>/dev/null || true)"
+            if [ -z "$VERSION" ]; then
+              if [ -n "${GITHUB_SHA:-}" ]; then
+                VERSION="${GITHUB_SHA::7}"
+              else
+                VERSION="dev"
+              fi
+            fi
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved build version: ${VERSION}"
+
       - name: Prepare embedded UI directory
         run: |
           mkdir -p internal/webui/dist
@@ -99,23 +117,12 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: linux
           GOARCH: amd64
+          BUILD_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
-            VERSION="${GITHUB_REF_NAME}"
-          else
-            VERSION="$(git describe --tags --always --dirty 2>/dev/null || true)"
-            if [ -z "$VERSION" ]; then
-              if [ -n "${GITHUB_SHA:-}" ]; then
-                VERSION="${GITHUB_SHA::7}"
-              else
-                VERSION="dev"
-              fi
-            fi
-          fi
-          echo "Building binaries with version=${VERSION}"
+          echo "Building binaries with version=${BUILD_VERSION}"
           mkdir -p dist
-          go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/dn42-server-linux-amd64 ./cmd/server
-          go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/dn42-agent-linux-amd64 ./cmd/agent
+          go build -trimpath -ldflags="-s -w -X main.version=${BUILD_VERSION}" -o dist/dn42-server-linux-amd64 ./cmd/server
+          go build -trimpath -ldflags="-s -w -X main.version=${BUILD_VERSION}" -o dist/dn42-agent-linux-amd64 ./cmd/agent
 
       - name: Upload release binaries
         uses: actions/upload-artifact@v4

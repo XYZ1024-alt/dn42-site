@@ -85,6 +85,11 @@ if (-not (Get-Command 'go' -ErrorAction SilentlyContinue)) {
     throw 'Go toolchain not found in PATH.'
 }
 
+# Resolve build version before syncing frontend artifacts into tracked internal/webui/dist/
+$BuildVersion = Resolve-BuildVersion -RepositoryRoot $RepoRoot -Override $Version
+$LdFlags = "-s -w -X main.version=$BuildVersion"
+Write-Host "==> Using build version: $BuildVersion" -ForegroundColor Cyan
+
 if (-not $SkipFrontend) {
     if (-not (Get-Command 'pnpm' -ErrorAction SilentlyContinue)) {
         throw 'pnpm not found in PATH.'
@@ -125,11 +130,7 @@ if (-not (Test-Path -LiteralPath $OutDir)) {
 $PrevCgo = $env:CGO_ENABLED
 $PrevGoos = $env:GOOS
 $PrevGoarch = $env:GOARCH
-$BuildVersion = Resolve-BuildVersion -RepositoryRoot $RepoRoot -Override $Version
-$LdFlags = "-s -w -X main.version=$BuildVersion"
 $BuiltArtifacts = [System.Collections.Generic.List[string]]::new()
-
-Write-Host "==> Using build version: $BuildVersion" -ForegroundColor Cyan
 
 Push-Location -LiteralPath $RepoRoot
 try {
