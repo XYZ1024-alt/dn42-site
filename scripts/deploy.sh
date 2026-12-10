@@ -292,7 +292,7 @@ install_config_if_requested() {
         $SUDO cp -a "$dst" "$backup"
         echo "[backup] Existing $dst saved to $backup"
     fi
-    $SUDO install -m 0640 -o root -g dn42portal "$src" "$dst"
+    $SUDO install -m 0600 -o dn42portal -g dn42portal "$src" "$dst"
     echo "[config] Installed template to $dst — edit placeholder tokens before production use!"
 }
 

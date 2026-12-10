@@ -106,25 +106,29 @@ function Invoke-ScpUpload {
     }
 }
 
-function Invoke-RemoteBash {
+function Invoke-RemoteInstallScript {
     param(
         [Parameter(Mandatory)][string]$HostAlias,
+        [Parameter(Mandatory)][string]$StageDir,
         [Parameter(Mandatory)][string]$Script,
         [string[]]$Arguments = @()
     )
 
-    $PrevEncoding = $OutputEncoding
-    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    $TmpScript = Join-Path ([System.IO.Path]::GetTempPath()) ("dn42-install-" + [System.Guid]::NewGuid().ToString('N') + '.sh')
     try {
-        $Normalized = $Script -replace "`r`n", "`n"
-        $RemoteCmd = 'bash -s -- ' + (($Arguments | ForEach-Object { "'" + ($_ -replace "'", "'""'""'") + "'" }) -join ' ')
-        $Normalized | & $SshExe -T $HostAlias $RemoteCmd
-        if ($LASTEXITCODE -ne 0) {
-            throw "Remote command failed on $HostAlias with exit code $LASTEXITCODE"
-        }
+        $Normalized = ($Script -replace "`r`n", "`n").TrimEnd("`n") + "`n"
+        [System.IO.File]::WriteAllText($TmpScript, $Normalized, [System.Text.UTF8Encoding]::new($false))
+        Invoke-ScpUpload -LocalPath $TmpScript -RemoteDest "${HostAlias}:${StageDir}/install.sh"
     }
     finally {
-        $OutputEncoding = $PrevEncoding
+        Remove-Item -LiteralPath $TmpScript -Force -ErrorAction SilentlyContinue
+    }
+
+    $QuotedArgs = ($Arguments | ForEach-Object { "'" + ($_ -replace "'", "'""'""'") + "'" }) -join ' '
+    $RemoteCmd = "bash '${StageDir}/install.sh' $QuotedArgs"
+    & $SshExe -T $HostAlias $RemoteCmd
+    if ($LASTEXITCODE -ne 0) {
+        throw "Remote install failed on $HostAlias with exit code $LASTEXITCODE"
     }
 }
 
@@ -191,7 +195,7 @@ install_config_if_requested() {
         $SUDO cp -a "$dst" "$backup"
         echo "[backup] Existing $dst saved to $backup"
     fi
-    $SUDO install -m 0640 -o root -g dn42portal "$src" "$dst"
+    $SUDO install -m 0600 -o dn42portal -g dn42portal "$src" "$dst"
     echo "[config] Installed template to $dst — edit placeholder tokens before production use!"
 }
 
@@ -377,7 +381,7 @@ function Deploy-Node {
 
     $InitFlag = if ($InitConfig) { '1' } else { '0' }
     $InstallXmtrFlag = if ($InstallXmtr) { '1' } else { '0' }
-    Invoke-RemoteBash -HostAlias $HostAlias -Script $RemoteInstallScript -Arguments @($StageDir, $Role, $InitFlag, $InstallXmtrFlag, $XmtrVersion)
+    Invoke-RemoteInstallScript -HostAlias $HostAlias -StageDir $StageDir -Script $RemoteInstallScript -Arguments @($StageDir, $Role, $InitFlag, $InstallXmtrFlag, $XmtrVersion)
     Write-Host "==> [$Role] deployment finished cleanly." -ForegroundColor Green
 }
 
