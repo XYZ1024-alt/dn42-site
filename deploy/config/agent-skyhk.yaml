@@ -1,0 +1,38 @@
+# XYZ1024 DN42 Node Agent — Production Configuration for skyhk (Hong Kong)
+#
+# Target path on skyhk: /etc/dn42-site/agent.yaml (chmod 0640, root:dn42portal)
+# Generate a strong token with: openssl rand -hex 32
+# Must match nodes[id=hk].agent_token in skyhk:/etc/dn42-site/server.yaml
+# (or set DN42_AGENT_TOKEN in /etc/dn42-site/agent.env).
+
+listen: "127.0.0.1:9367"
+node_id: "hk"
+own_asn: 4242423367
+auth_token: "CHANGE_ME_STRONG_TOKEN_HK"
+
+bird:
+  socket_path: "/run/bird/bird.ctl"
+  timeout: "3s"
+  master4_table: "master4"
+  master6_table: "master6"
+  roa4_table: "roa_v4"
+  roa6_table: "roa_v6"
+  ibgp_peer_map:
+    ibgp_us_sjc: "us-sjc"
+    ibgp_us: "us-sjc"
+    ibgp_hk: "hk"
+
+lg:
+  max_concurrent: 4
+  ping_bin: "ping"
+  ping_timeout: "15s"
+  xmtr:
+    bin: "xmtr"
+    cache_dir: "/var/cache/dn42-agent"
+    dn42_db: ""
+    protocol: "icmp"
+    min_rounds: 5
+    max_rounds: 10
+    interval: "500ms"
+    time_limit: "15s"
+    max_ttl: 20

@@ -1,0 +1,83 @@
+# XYZ1024 DN42 Portal & Looking Glass — Production Server Configuration (skyhk)
+#
+# Target path on skyhk: /etc/dn42-site/server.yaml (chmod 0640, root:dn42portal)
+#
+# Generate two distinct strong bearer tokens before deploying:
+#   openssl rand -hex 32   # -> us-sjc agent token (also set in dn42:/etc/dn42-site/agent.yaml)
+#   openssl rand -hex 32   # -> hk agent token (also set in skyhk:/etc/dn42-site/agent.yaml)
+#
+# Alternatively, keep placeholders here and inject tokens via /etc/dn42-site/server.env:
+#   DN42_NODE_US_SJC_TOKEN=<token_us_sjc>
+#   DN42_NODE_HK_TOKEN=<token_hk>
+
+listen: "127.0.0.1:8080"
+mock: false
+
+trusted_proxies:
+  - "127.0.0.1/32"
+  - "::1/128"
+
+cache:
+  status_ttl: "10s"
+  node_timeout: "3s"
+
+rate_limit:
+  requests_per_minute: 30
+  burst: 10
+  max_global_concurrent_lg: 8
+  max_node_concurrent_lg: 4
+
+network:
+  name: "XYZ1024 DN42"
+  asn: 4242423367
+  ipv4_cidr: "172.20.17.64/27"
+  ipv6_cidr: "fdb2:ccc1:c5d1::/48"
+  policy:
+    mp_bgp: true
+    extended_next_hop: true
+    ipv6_link_local: true
+    roa_enforced: true
+    non_transit: true
+    import_limit: 9000
+    tunnel_type: "WireGuard"
+  contacts:
+    - type: "telegram"
+      label: "@xyz1024bot"
+      url: "https://t.me/xyz1024bot"
+
+nodes:
+  - id: "us-sjc"
+    name: "US · San Jose"
+    region: "San Jose, US"
+    country_code: "US"
+    latitude: 37.3382
+    longitude: -121.8863
+    role: "primary"
+    peering_open: true
+    ip_stack: "ipv4"
+    endpoint: "us.dn42.skyw.dev"
+    wg_public_key: "sYtZx7c4B62qkwydf2+hs8aqtznhJDR92FTVpJ6DJmU="
+    dn42_ipv4: "172.20.17.65"
+    dn42_ipv6: "fdb2:ccc1:c5d1::1"
+    link_local: "fe80::3367"
+    port_hint: "20000 + last 4 digits of ASN"
+    agent_url: "http://172.20.17.65:9367"
+    agent_token: "CHANGE_ME_STRONG_TOKEN_US_SJC"
+
+  - id: "hk"
+    name: "HK · Hong Kong"
+    region: "Hong Kong"
+    country_code: "HK"
+    latitude: 22.3193
+    longitude: 114.1694
+    role: "edge"
+    peering_open: true
+    ip_stack: "dual-stack"
+    endpoint: "hk.dn42.skyw.dev"
+    wg_public_key: "ZupjWDBLik3qpWljIFRlolR+LNt/OSgPTu/s+lS/zxw="
+    dn42_ipv4: "172.20.17.67"
+    dn42_ipv6: "fdb2:ccc1:c5d1:2::1"
+    link_local: "fe80::3367"
+    port_hint: "20000 + last 4 digits of ASN"
+    agent_url: "http://127.0.0.1:9367"
+    agent_token: "CHANGE_ME_STRONG_TOKEN_HK"

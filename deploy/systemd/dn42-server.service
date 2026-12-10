@@ -1,0 +1,45 @@
+[Unit]
+Description=XYZ1024 DN42 Portal & Looking Glass Server
+Documentation=https://github.com/XYZ1024-alt/dn42-site
+After=network-online.target dn42-agent.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dn42portal
+Group=dn42portal
+ExecStart=/usr/local/bin/dn42-server -config /etc/dn42-site/server.yaml
+EnvironmentFile=-/etc/dn42-site/server.env
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+LimitNOFILE=65536
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dn42-server
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,44 @@
+# Build outputs & Go binaries
+/dist/
+/dn42-server
+/dn42-agent
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+
+# Embedded frontend dist (keep committed placeholder files)
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+!internal/webui/dist/index.html
+
+# Frontend dependencies & Vite build artifacts
+web/node_modules/
+web/dist/
+web/.vite/
+web/*.tsbuildinfo
+
+# Local environment & production secrets
+.env
+.env.*
+!.env.example
+*.local.yaml
+*.local.yml
+configs/server.yaml
+configs/agent.yaml
+
+# Editor & OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

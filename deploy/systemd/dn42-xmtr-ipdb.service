@@ -1,0 +1,45 @@
+[Unit]
+Description=Refresh DN42 IPDB cache for XYZ1024 DN42 xmtr Looking Glass
+Documentation=https://github.com/XYZ1024-alt/dn42-site
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=dn42portal
+Group=dn42portal
+CacheDirectory=dn42-agent
+CacheDirectoryMode=0750
+Environment=DO_NOT_TRACK=1
+Environment=XDG_CACHE_HOME=/var/cache/dn42-agent
+TimeoutStartSec=360s
+# xmtr requires a target even with --dn42-refresh; run a single loopback ICMP round after refreshing the verified IPDB bundle
+ExecStart=/usr/local/bin/xmtr --mode dn42 --dn42-refresh --no-upload --quiet -p icmp -4 --min-rounds 1 -c 1 -i 200ms -t 3s -m 1 -- 127.0.0.1
+
+# Raw socket capability required by xmtr on Linux
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
+UMask=0027
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dn42-xmtr-ipdb

@@ -1,0 +1,42 @@
+# XYZ1024 DN42 Node Agent Configuration
+# CLI flags:
+#   dn42-agent -config /etc/dn42-site/agent.yaml
+#
+# Environment variable overrides:
+#   DN42_AGENT_CONFIG, DN42_AGENT_LISTEN, DN42_AGENT_TOKEN,
+#   DN42_AGENT_BIRD_SOCKET, DN42_AGENT_OWN_ASN, DN42_AGENT_NODE_ID,
+#   DN42_AGENT_XMTR_BIN, DN42_AGENT_XMTR_CACHE_DIR, DN42_AGENT_XMTR_DN42_DB
+
+# On hk: bind to "127.0.0.1:9367" (local to dn42-server)
+# On us-sjc: bind to "172.20.17.65:9367" (DN42 WireGuard interface only)
+listen: "127.0.0.1:9367"
+node_id: "hk"
+own_asn: 4242423367
+auth_token: "CHANGE_ME_STRONG_TOKEN"
+
+bird:
+  socket_path: "/run/bird/bird.ctl"
+  timeout: "3s"
+  master4_table: "master4"
+  master6_table: "master6"
+  roa4_table: "roa_v4"
+  roa6_table: "roa_v6"
+  ibgp_peer_map:
+    ibgp_us_sjc: "us-sjc"
+    ibgp_us: "us-sjc"
+    ibgp_hk: "hk"
+
+lg:
+  max_concurrent: 4
+  ping_bin: "ping"
+  ping_timeout: "15s"
+  xmtr:
+    bin: "xmtr"
+    cache_dir: "/var/cache/dn42-agent"
+    dn42_db: ""
+    protocol: "icmp"
+    min_rounds: 5
+    max_rounds: 10
+    interval: "500ms"
+    time_limit: "15s"
+    max_ttl: 20

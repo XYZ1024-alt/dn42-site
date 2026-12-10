@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <meta
+      name="description"
+      content="XYZ1024 DN42 (AS4242423367) multi-node BGP status, peering guide, and Looking Glass."
+    />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <title>XYZ1024 DN42 · AS4242423367</title>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("dn42-color-scheme");
+          var meta = document.querySelector('meta[name="color-scheme"]');
+          var isDark =
+            stored === "dark" ||
+            (stored !== "light" &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (meta) {
+            meta.setAttribute(
+              "content",
+              stored === "dark" || stored === "light" ? stored : "light dark",
+            );
+          }
+          document.documentElement.classList.toggle("dark", isDark);
+        } catch (err) {
+          void err;
+        }
+      })();
+    </script>
+  </head>
+  <body class="antialiased selection:bg-foreground selection:text-background">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

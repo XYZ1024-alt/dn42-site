@@ -1,0 +1,55 @@
+# XYZ1024 DN42 Portal & Looking Glass — Caddy v2 configuration for skyhk
+#
+# Usage on skyhk:
+#   Option A (recommended): place in /etc/caddy/conf.d/dn42.caddy and add
+#     import /etc/caddy/conf.d/*.caddy
+#     to /etc/caddy/Caddyfile
+#   Option B: append this file directly to /etc/caddy/Caddyfile
+#
+# Validate and reload:
+#   sudo caddy validate --config /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy
+
+(dn42_portal_headers) {
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+}
+
+(dn42_portal_proxy) {
+	import dn42_portal_headers
+
+	# Stream SSE Looking Glass responses immediately without compression buffering
+	handle /api/v1/lg/stream {
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+			transport http {
+				read_timeout 0
+			}
+		}
+	}
+
+	handle {
+		encode zstd gzip
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+			header_up X-Real-IP {remote_host}
+		}
+	}
+}
+
+# Public HTTPS access (automatic TLS via Caddy)
+dn42.skyw.dev {
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	import dn42_portal_proxy
+}
+
+# DN42 internal HTTP direct access (no TLS redirect, no HSTS)
+http://172.20.17.67, http://[fdb2:ccc1:c5d1:2::1] {
+	import dn42_portal_proxy
+}

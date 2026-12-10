@@ -1,0 +1,53 @@
+[Unit]
+Description=XYZ1024 DN42 Node Agent (BIRD & Looking Glass)
+Documentation=https://github.com/XYZ1024-alt/dn42-site
+After=network-online.target bird.service
+Wants=network-online.target bird.service
+
+[Service]
+Type=simple
+User=dn42portal
+Group=dn42portal
+SupplementaryGroups=bird
+CacheDirectory=dn42-agent
+CacheDirectoryMode=0750
+Environment=DO_NOT_TRACK=1
+Environment=XDG_CACHE_HOME=/var/cache/dn42-agent
+ExecStart=/usr/local/bin/dn42-agent -config /etc/dn42-site/agent.yaml
+EnvironmentFile=-/etc/dn42-site/agent.env
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=15s
+LimitNOFILE=65536
+
+# Allow non-root access to BIRD control socket and raw sockets for ping/xmtr
+ReadWritePaths=-/run/bird
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET
+UMask=0027
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=dn42-agent
+
+[Install]
+WantedBy=multi-user.target
