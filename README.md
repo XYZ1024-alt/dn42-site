@@ -11,7 +11,8 @@ Multi-node DN42 network portal, live BGP telemetry dashboard, peering guide, and
 
 ```text
   Public Internet (HTTPS)          DN42 Network (HTTP direct)
-  https://dn42.skyw.dev            http://172.20.17.67
+  https://dn42.skyw.dev            http://xyz1024.dn42
+                                   http://172.20.17.67
                                    http://[fdb2:ccc1:c5d1:2::1]
             \                              /
              +------------+  +------------+
@@ -239,6 +240,7 @@ curl -fsS https://dn42.skyw.dev/healthz
 curl -fsS https://dn42.skyw.dev/api/v1/info
 
 # DN42 internal HTTP (from inside DN42)
+curl -fsS http://xyz1024.dn42/healthz
 curl -fsS http://172.20.17.67/healthz
 curl -fsS http://[fdb2:ccc1:c5d1:2::1]/healthz
 
