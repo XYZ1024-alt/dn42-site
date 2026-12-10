@@ -51,6 +51,14 @@ export const enUSMessages: Messages = {
     NETWORK_ERROR: "Unable to reach the portal API.",
     VALIDATION_ERROR: "Received an unexpected response format from the server.",
   },
+  errorBoundary: {
+    title: "Something went wrong",
+    description: "An unexpected error occurred while rendering this page.",
+    chunkTitle: "Failed to load page assets",
+    chunkDescription:
+      "A newer version may have been deployed. Reload the page to continue.",
+    reloadPage: "Reload page",
+  },
   overview: {
     asnLabel: "ASN",
     ipv4Prefix: "IPv4 Prefix",
@@ -108,6 +116,8 @@ export const enUSMessages: Messages = {
     wireguardTab: "WireGuard",
     bird2Tab: "BIRD 2",
     copyConfig: "Copy snippet",
+    localOnlyNotice: "Generated locally in your browser. Inputs are never uploaded.",
+    loadError: "Failed to load peering information.",
     contactTitle: "Request Peering",
     contactItems: [
       "ASN & preferred node",

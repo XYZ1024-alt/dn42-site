@@ -36,6 +36,13 @@ export interface Messages {
   readonly health: Record<NodeHealth, string>;
   readonly peerStates: Record<PeerState, string>;
   readonly errors: Record<ApiClientError["code"], string>;
+  readonly errorBoundary: {
+    readonly title: string;
+    readonly description: string;
+    readonly chunkTitle: string;
+    readonly chunkDescription: string;
+    readonly reloadPage: string;
+  };
   readonly overview: {
     readonly asnLabel: string;
     readonly ipv4Prefix: string;
@@ -93,6 +100,8 @@ export interface Messages {
     readonly wireguardTab: string;
     readonly bird2Tab: string;
     readonly copyConfig: string;
+    readonly localOnlyNotice: string;
+    readonly loadError: string;
     readonly contactTitle: string;
     readonly contactItems: readonly string[];
   };

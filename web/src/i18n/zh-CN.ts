@@ -51,6 +51,13 @@ export const zhCNMessages: Messages = {
     NETWORK_ERROR: "无法连接门户接口。",
     VALIDATION_ERROR: "服务端返回了无法解析的数据结构。",
   },
+  errorBoundary: {
+    title: "页面渲染出错",
+    description: "渲染当前页面时发生意外错误。",
+    chunkTitle: "页面资源加载失败",
+    chunkDescription: "站点可能已更新部署，请刷新页面以加载最新资源。",
+    reloadPage: "刷新页面",
+  },
   overview: {
     asnLabel: "ASN",
     ipv4Prefix: "IPv4 网段",
@@ -108,6 +115,8 @@ export const zhCNMessages: Messages = {
     wireguardTab: "WireGuard",
     bird2Tab: "BIRD 2",
     copyConfig: "复制配置",
+    localOnlyNotice: "配置仅在浏览器本地生成，输入内容不会上传。",
+    loadError: "无法加载对等互联信息。",
     contactTitle: "申请 Peer",
     contactItems: [
       "ASN 与接入节点",

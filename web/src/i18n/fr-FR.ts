@@ -51,6 +51,15 @@ export const frFRMessages: Messages = {
     NETWORK_ERROR: "Impossible de joindre l'API du portail.",
     VALIDATION_ERROR: "Format de réponse inattendu reçu du serveur.",
   },
+  errorBoundary: {
+    title: "Une erreur est survenue",
+    description:
+      "Une erreur inattendue s'est produite lors de l'affichage de cette page.",
+    chunkTitle: "Échec du chargement des ressources",
+    chunkDescription:
+      "Une nouvelle version a peut-être été déployée. Rechargez la page pour continuer.",
+    reloadPage: "Recharger la page",
+  },
   overview: {
     asnLabel: "ASN",
     ipv4Prefix: "Préfixe IPv4",
@@ -108,6 +117,9 @@ export const frFRMessages: Messages = {
     wireguardTab: "WireGuard",
     bird2Tab: "BIRD 2",
     copyConfig: "Copier l'extrait",
+    localOnlyNotice:
+      "Généré localement dans votre navigateur. Aucune donnée n'est envoyée.",
+    loadError: "Impossible de charger les informations de peering.",
     contactTitle: "Demander un Peering",
     contactItems: [
       "ASN et nœud souhaité",

@@ -51,6 +51,14 @@ export const ruRUMessages: Messages = {
     NETWORK_ERROR: "Не удалось подключиться к API портала.",
     VALIDATION_ERROR: "Сервер вернул неожиданный формат данных.",
   },
+  errorBoundary: {
+    title: "Произошла ошибка",
+    description: "При отображении страницы возникла непредвиденная ошибка.",
+    chunkTitle: "Не удалось загрузить ресурсы страницы",
+    chunkDescription:
+      "Возможно, была развёрнута новая версия. Перезагрузите страницу для продолжения.",
+    reloadPage: "Перезагрузить страницу",
+  },
   overview: {
     asnLabel: "ASN",
     ipv4Prefix: "Префикс IPv4",
@@ -108,6 +116,9 @@ export const ruRUMessages: Messages = {
     wireguardTab: "WireGuard",
     bird2Tab: "BIRD 2",
     copyConfig: "Копировать конфиг",
+    localOnlyNotice:
+      "Генерируется локально в браузере. Введённые данные не отправляются.",
+    loadError: "Не удалось загрузить данные о пиринге.",
     contactTitle: "Запрос пиринга",
     contactItems: [
       "Ваш ASN и выбранный узел",

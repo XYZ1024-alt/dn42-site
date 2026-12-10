@@ -21,7 +21,7 @@ export default defineConfig({
             },
             {
               name: "ui-vendor",
-              test: /node_modules[\\/](radix-ui|@radix-ui|lucide-react|@sankyu|class-variance-authority|clsx|tailwind-merge)[\\/]/,
+              test: /node_modules[\\/](radix-ui|@radix-ui|lucide-react|@sankyu|class-variance-authority|cn)[\\/]/,
             },
             {
               name: "data-vendor",

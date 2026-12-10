@@ -51,6 +51,14 @@ export const koKRMessages: Messages = {
     NETWORK_ERROR: "포털 API에 연결할 수 없습니다.",
     VALIDATION_ERROR: "서버로부터 예기치 않은 응답 형식을 받았습니다.",
   },
+  errorBoundary: {
+    title: "페이지를 표시하는 중 오류가 발생했습니다",
+    description: "현재 페이지를 렌더링하는 중 예기치 않은 오류가 발생했습니다.",
+    chunkTitle: "페이지 리소스를 불러오지 못했습니다",
+    chunkDescription:
+      "새 버전이 배포되었을 수 있습니다. 페이지를 새로고침해 주세요.",
+    reloadPage: "페이지 새로고침",
+  },
   overview: {
     asnLabel: "ASN",
     ipv4Prefix: "IPv4 프리픽스",
@@ -108,6 +116,9 @@ export const koKRMessages: Messages = {
     wireguardTab: "WireGuard",
     bird2Tab: "BIRD 2",
     copyConfig: "설정 복사",
+    localOnlyNotice:
+      "설정은 브라우저에서 로컬로 생성되며 입력 내용은 전송되지 않습니다.",
+    loadError: "피어링 정보를 불러오지 못했습니다.",
     contactTitle: "피어링 요청",
     contactItems: [
       "ASN 및 희망 연결 노드",

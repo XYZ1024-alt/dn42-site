@@ -9,7 +9,11 @@ import {
   ServerCrash,
   X,
 } from "lucide-react";
-import { useNetworkStatus } from "@/api/client";
+import {
+  fetchFreshNetworkStatus,
+  useNetworkStatus,
+  type ApiClientError,
+} from "@/api/client";
 import type {
   EbgpPeer,
   IbgpPeer,
@@ -41,6 +45,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLocale } from "@/context/use-locale";
 import {
   formatCount,
+  formatDateTime,
   formatLatency,
   formatTimestamp,
   formatUptime,
@@ -67,6 +72,16 @@ const PEER_FILTER_OPTIONS: readonly PeerState[] = [
   "connect",
   "idle",
   "down",
+];
+
+const API_CLIENT_ERROR_CODES: readonly ApiClientError["code"][] = [
+  "INVALID_TARGET",
+  "TARGET_NOT_ALLOWED",
+  "RATE_LIMITED",
+  "NODE_OFFLINE",
+  "UPSTREAM_ERROR",
+  "NETWORK_ERROR",
+  "VALIDATION_ERROR",
 ];
 
 function NodeRuntimeSummary({ node }: { readonly node: NodeStatus }) {
@@ -155,9 +170,11 @@ function NodeRuntimeSummary({ node }: { readonly node: NodeStatus }) {
           </div>
           <div
             className="mt-0.5 truncate font-mono text-xs font-semibold text-foreground tabular-nums"
-            title={node.lastReconfig}
+            title={node.lastReconfig || undefined}
           >
-            {node.lastReconfig || messages.common.noData}
+            {node.lastReconfig
+              ? formatDateTime(node.lastReconfig, locale)
+              : messages.common.noData}
           </div>
         </div>
       </div>
@@ -177,6 +194,11 @@ export function BgpStatusPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [searchQuery, setSearchQuery] = useState("");
   const [stateFilter, setStateFilter] = useState<StateFilter>("all");
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const [refreshFailure, setRefreshFailure] = useState<{
+    readonly error: ApiClientError;
+    readonly atUpdatedAt: string | undefined;
+  } | null>(null);
 
   const selectedNodeId = searchParams.get("node") ?? "all";
 
@@ -198,9 +220,56 @@ export function BgpStatusPage() {
     [setSearchParams],
   );
 
-  const handleRefresh = useCallback(() => {
-    void refreshStatus();
-  }, [refreshStatus]);
+  const handleRefresh = useCallback(async () => {
+    setIsManualRefreshing(true);
+    setRefreshFailure(null);
+    const snapshotUpdatedAt = status?.updatedAt;
+    try {
+      await refreshStatus(fetchFreshNetworkStatus(), { revalidate: false });
+    } catch (cause) {
+      let nextError: ApiClientError = {
+        code: "NETWORK_ERROR",
+        message:
+          cause instanceof Error ? cause.message : messages.status.loadError,
+      };
+      if (
+        typeof cause === "object" &&
+        cause !== null &&
+        "code" in cause &&
+        "message" in cause &&
+        typeof cause.code === "string" &&
+        typeof cause.message === "string"
+      ) {
+        const matchedCode = API_CLIENT_ERROR_CODES.find(
+          (code) => code === cause.code,
+        );
+        if (matchedCode) {
+          const retryAfterSec =
+            "retryAfterSec" in cause && typeof cause.retryAfterSec === "number"
+              ? cause.retryAfterSec
+              : undefined;
+          nextError = {
+            code: matchedCode,
+            message: cause.message,
+            ...(retryAfterSec !== undefined ? { retryAfterSec } : {}),
+          };
+        }
+      }
+      setRefreshFailure({
+        error: nextError,
+        atUpdatedAt: snapshotUpdatedAt,
+      });
+    } finally {
+      setIsManualRefreshing(false);
+    }
+  }, [messages.status.loadError, refreshStatus, status?.updatedAt]);
+
+  const isRefreshing = isValidating || isManualRefreshing;
+  const activeRefreshError =
+    refreshFailure && refreshFailure.atUpdatedAt === status?.updatedAt
+      ? refreshFailure.error
+      : null;
+  const displayedError = activeRefreshError ?? (!status ? error : undefined);
 
   const nodes = useMemo(() => status?.nodes ?? [], [status]);
 
@@ -288,7 +357,10 @@ export function BgpStatusPage() {
 
         <div className="flex items-center gap-2.5">
           {status?.updatedAt ? (
-            <span className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground tabular-nums">
+            <span
+              className="inline-flex items-center gap-1.5 font-mono text-xs text-muted-foreground tabular-nums"
+              title={status.updatedAt}
+            >
               <Clock className="size-3.5" aria-hidden="true" />
               <span>
                 {messages.common.updatedAt}{" "}
@@ -301,34 +373,46 @@ export function BgpStatusPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={handleRefresh}
-            disabled={isValidating}
+            onClick={() => {
+              void handleRefresh();
+            }}
+            disabled={isRefreshing}
           >
             <RefreshCw
-              className={cn("size-3.5", isValidating && "animate-spin")}
+              className={cn("size-3.5", isRefreshing && "animate-spin")}
               aria-hidden="true"
             />
             <span>
-              {isValidating ? messages.common.refreshing : messages.common.refresh}
+              {isRefreshing ? messages.common.refreshing : messages.common.refresh}
             </span>
           </Button>
         </div>
       </div>
 
-      {error && !status ? (
+      {displayedError ? (
         <div
           role="alert"
           className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300"
         >
           <div className="flex items-center gap-2">
             <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
-            <span>{messages.status.loadError}</span>
+            <span>
+              {activeRefreshError
+                ? messages.errors[activeRefreshError.code]
+                : messages.status.loadError}
+              {displayedError.retryAfterSec !== undefined
+                ? ` (${displayedError.retryAfterSec}s)`
+                : ""}
+            </span>
           </div>
           <Button
             type="button"
             variant="outline"
             size="xs"
-            onClick={handleRefresh}
+            disabled={isRefreshing}
+            onClick={() => {
+              void handleRefresh();
+            }}
           >
             <RefreshCw className="size-3" aria-hidden="true" />
             {messages.common.retry}
@@ -558,7 +642,11 @@ export function BgpStatusPage() {
                         <PeerStatePill state={row.peer.state} />
                       </TableCell>
                       <TableCell className="font-mono text-xs text-muted-foreground tabular-nums">
-                        <div>{row.peer.since || messages.common.noData}</div>
+                        <div title={row.peer.since || undefined}>
+                          {row.peer.since
+                            ? formatDateTime(row.peer.since, locale)
+                            : messages.common.noData}
+                        </div>
                         {row.peer.info &&
                         row.peer.info.toLowerCase() !== row.peer.state ? (
                           <div className="max-w-44 truncate text-[11px] opacity-75">
@@ -638,7 +726,11 @@ export function BgpStatusPage() {
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5 font-mono text-xs text-muted-foreground tabular-nums">
                       <span className="truncate">{row.peer.name}</span>
-                      <span>{row.peer.since || messages.common.noData}</span>
+                      <span title={row.peer.since || undefined}>
+                        {row.peer.since
+                          ? formatDateTime(row.peer.since, locale)
+                          : messages.common.noData}
+                      </span>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 font-mono text-xs tabular-nums">

@@ -51,6 +51,14 @@ export const jaJPMessages: Messages = {
     NETWORK_ERROR: "ポータル API に接続できません。",
     VALIDATION_ERROR: "サーバーから予期しないレスポンス形式を受信しました。",
   },
+  errorBoundary: {
+    title: "ページの表示中にエラーが発生しました",
+    description: "このページを描画中に予期しないエラーが発生しました。",
+    chunkTitle: "ページリソースの読み込みに失敗しました",
+    chunkDescription:
+      "新しいバージョンが公開されている可能性があります。ページを再読み込みしてください。",
+    reloadPage: "ページを再読み込み",
+  },
   overview: {
     asnLabel: "ASN",
     ipv4Prefix: "IPv4 プレフィックス",
@@ -108,6 +116,9 @@ export const jaJPMessages: Messages = {
     wireguardTab: "WireGuard",
     bird2Tab: "BIRD 2",
     copyConfig: "設定をコピー",
+    localOnlyNotice:
+      "設定はブラウザ内でローカル生成され、入力内容が送信されることはありません。",
+    loadError: "ピアリング情報を読み込めませんでした。",
     contactTitle: "ピアリング申請",
     contactItems: [
       "ASN と希望する接続ノード",

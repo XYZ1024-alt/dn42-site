@@ -1,10 +1,13 @@
 import { useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Code2,
   ExternalLink,
+  Lock,
+  RefreshCw,
   Send,
 } from "lucide-react";
 import { useNetworkInfo } from "@/api/client";
@@ -257,10 +260,17 @@ function NodePeeringCard({ network, node }: NodePeeringCardProps) {
                       }))
                     }
                     placeholder="<YOUR_WIREGUARD_PRIVATE_KEY>"
+                    autoComplete="off"
+                    spellCheck={false}
                     className="h-8 font-mono text-xs"
                   />
                 </label>
               </div>
+
+              <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <Lock className="size-3 shrink-0" aria-hidden="true" />
+                <span>{messages.peering.localOnlyNotice}</span>
+              </p>
 
               <Tabs defaultValue="wireguard" className="gap-2">
                 <div className="flex items-center justify-between gap-2">
@@ -322,7 +332,12 @@ function NodePeeringCard({ network, node }: NodePeeringCardProps) {
 
 export function PeeringPage() {
   const { messages } = useLocale();
-  const { data: info, isLoading } = useNetworkInfo();
+  const {
+    data: info,
+    error: infoError,
+    isLoading,
+    mutate: refreshInfo,
+  } = useNetworkInfo();
   const network = info?.network;
   const telegramContact =
     network?.contacts.find((c) => c.type === "telegram") ??
@@ -339,6 +354,29 @@ export function PeeringPage() {
       >
         {messages.peering.title}
       </h1>
+
+      {infoError && !info ? (
+        <div
+          role="alert"
+          className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+            <span>{messages.peering.loadError}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => {
+              void refreshInfo();
+            }}
+          >
+            <RefreshCw className="size-3" aria-hidden="true" />
+            {messages.common.retry}
+          </Button>
+        </div>
+      ) : null}
 
       <div className="mt-5 grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
         {isLoading && !info ? (

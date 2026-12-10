@@ -30,6 +30,7 @@ export interface ApiClientError {
   readonly code: ApiErrorCode | "NETWORK_ERROR" | "VALIDATION_ERROR";
   readonly message: string;
   readonly status?: number;
+  readonly retryAfterSec?: number;
 }
 
 export type ApiResult<T> =
@@ -48,7 +49,37 @@ function parseJsonSafe(rawText: string): { ok: true; value: JsonValue } | { ok: 
   }
 }
 
-function parseHttpError(status: number, rawText: string): ApiClientError {
+function parseRetryAfterSec(headerValue: string | null): number | undefined {
+  if (!headerValue) {
+    return undefined;
+  }
+  const trimmed = headerValue.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number.parseInt(trimmed, 10);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
+  }
+  const targetMs = Date.parse(trimmed);
+  if (!Number.isNaN(targetMs)) {
+    const diffSec = Math.ceil((targetMs - Date.now()) / 1000);
+    return diffSec > 0 ? diffSec : undefined;
+  }
+  return undefined;
+}
+
+function parseHttpError(
+  status: number,
+  rawText: string,
+  headers?: Headers,
+): ApiClientError {
+  const retryAfterSec =
+    status === 429
+      ? parseRetryAfterSec(headers?.get("Retry-After") ?? null)
+      : undefined;
+  const retryField = retryAfterSec !== undefined ? { retryAfterSec } : {};
+
   const json = parseJsonSafe(rawText);
   if (json.ok) {
     const parsed = apiErrorResponseSchema.safeParse(json.value);
@@ -57,6 +88,7 @@ function parseHttpError(status: number, rawText: string): ApiClientError {
         code: parsed.data.error.code,
         message: parsed.data.error.message,
         status,
+        ...retryField,
       };
     }
   }
@@ -65,6 +97,7 @@ function parseHttpError(status: number, rawText: string): ApiClientError {
     code: status === 429 ? "RATE_LIMITED" : status === 503 ? "NODE_OFFLINE" : "UPSTREAM_ERROR",
     message: fallbackMessage,
     status,
+    ...retryField,
   };
 }
 
@@ -130,15 +163,26 @@ async function requestJson<T>(
   }
 
   if (!response.ok) {
-    return { ok: false, error: parseHttpError(response.status, bodyText) };
+    return {
+      ok: false,
+      error: parseHttpError(response.status, bodyText, response.headers),
+    };
   }
 
   return parseSchemaResponse(schema, bodyText, url);
 }
 
-async function fetchOrThrow<T>(url: string, schema: z.ZodType<T>): Promise<T> {
+async function fetchOrThrow<T>(
+  url: string,
+  schema: z.ZodType<T>,
+  init?: RequestInit,
+): Promise<T> {
   const result = await requestJson(url, schema, {
-    headers: { Accept: "application/json" },
+    ...init,
+    headers: {
+      Accept: "application/json",
+      ...init?.headers,
+    },
   });
   if (!result.ok) {
     throw result.error;
@@ -167,6 +211,12 @@ export function useNetworkStatus() {
       dedupingInterval: 5_000,
     },
   );
+}
+
+export function fetchFreshNetworkStatus(): Promise<StatusResponse> {
+  return fetchOrThrow("/api/v1/status?refresh=1", statusResponseSchema, {
+    cache: "no-store",
+  });
 }
 
 export async function queryLgRoute(
@@ -279,6 +329,11 @@ function dispatchSseBlock(block: string, handlers: LgStreamHandlers): boolean {
     const parsed = lgStreamDoneSchema.safeParse(json.value);
     if (parsed.success) {
       handlers.onDone(parsed.data);
+    } else {
+      handlers.onError({
+        code: "VALIDATION_ERROR",
+        message: `Unexpected done payload: ${parsed.error.issues[0]?.message ?? "invalid"}`,
+      });
     }
     return true;
   }
@@ -328,7 +383,7 @@ export async function streamLgCommand(params: LgStreamParams): Promise<void> {
     } catch {
       // Keep empty fallback body when response stream cannot be read.
     }
-    handlers.onError(parseHttpError(response.status, bodyText));
+    handlers.onError(parseHttpError(response.status, bodyText, response.headers));
     return;
   }
 
@@ -356,6 +411,9 @@ export async function streamLgCommand(params: LgStreamParams): Promise<void> {
       const parts = buffer.split(/\r?\n\r?\n/);
       buffer = parts.pop() ?? "";
       for (const block of parts) {
+        if (terminated) {
+          break;
+        }
         if (block.trim().length > 0) {
           if (dispatchSseBlock(block, handlers)) {
             terminated = true;
@@ -385,6 +443,9 @@ export async function streamLgCommand(params: LgStreamParams): Promise<void> {
   }
 
   if (!terminated && !signal.aborted) {
-    handlers.onDone({ exitCode: 0, durationMs: 0 });
+    handlers.onError({
+      code: "NETWORK_ERROR",
+      message: "Stream closed unexpectedly",
+    });
   }
 }

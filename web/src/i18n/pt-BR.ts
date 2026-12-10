@@ -51,6 +51,14 @@ export const ptBRMessages: Messages = {
     NETWORK_ERROR: "Não foi possível conectar à API do portal.",
     VALIDATION_ERROR: "Formato de resposta inesperado recebido do servidor.",
   },
+  errorBoundary: {
+    title: "Algo deu errado",
+    description: "Ocorreu um erro inesperado ao renderizar esta página.",
+    chunkTitle: "Falha ao carregar recursos da página",
+    chunkDescription:
+      "Uma nova versão pode ter sido publicada. Recarregue a página para continuar.",
+    reloadPage: "Recarregar página",
+  },
   overview: {
     asnLabel: "ASN",
     ipv4Prefix: "Prefixo IPv4",
@@ -108,6 +116,9 @@ export const ptBRMessages: Messages = {
     wireguardTab: "WireGuard",
     bird2Tab: "BIRD 2",
     copyConfig: "Copiar config",
+    localOnlyNotice:
+      "Gerado localmente no seu navegador. Nenhum dado é enviado.",
+    loadError: "Falha ao carregar informações de peering.",
     contactTitle: "Solicitar Peering",
     contactItems: [
       "ASN e nó desejado",

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
 import { Redirect, Route, Switch, useLocation } from "wouter";
 import { useNetworkInfo } from "@/api/client";
+import { AppErrorBoundary } from "@/components/common/error-boundary";
 import { SiteFooter } from "@/components/layout/site-footer";
 import { SiteHeader } from "@/components/layout/site-header";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -77,15 +78,17 @@ function PortalShell() {
       <SiteHeader networkName={networkName} asn={asn} />
 
       <main className="flex-1">
-        <Suspense fallback={<PageFallback />}>
-          <Switch>
-            <Route path={ROUTES.overview} component={OverviewPage} />
-            <Route path={ROUTES.status} component={BgpStatusPage} />
-            <Route path={ROUTES.peering} component={PeeringPage} />
-            <Route path={ROUTES.lookingGlass} component={LookingGlassPage} />
-            <Route>{() => <Redirect to={ROUTES.overview} replace />}</Route>
-          </Switch>
-        </Suspense>
+        <AppErrorBoundary resetKeys={[location]}>
+          <Suspense fallback={<PageFallback />}>
+            <Switch>
+              <Route path={ROUTES.overview} component={OverviewPage} />
+              <Route path={ROUTES.status} component={BgpStatusPage} />
+              <Route path={ROUTES.peering} component={PeeringPage} />
+              <Route path={ROUTES.lookingGlass} component={LookingGlassPage} />
+              <Route>{() => <Redirect to={ROUTES.overview} replace />}</Route>
+            </Switch>
+          </Suspense>
+        </AppErrorBoundary>
       </main>
 
       <SiteFooter networkName={networkName} asn={asn} contacts={contacts} />

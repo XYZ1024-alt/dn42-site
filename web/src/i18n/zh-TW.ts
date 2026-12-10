@@ -51,6 +51,13 @@ export const zhTWMessages: Messages = {
     NETWORK_ERROR: "無法連線至入口 API。",
     VALIDATION_ERROR: "伺服器回傳了無法解析的資料結構。",
   },
+  errorBoundary: {
+    title: "頁面顯示發生錯誤",
+    description: "呈現目前頁面時發生未預期的錯誤。",
+    chunkTitle: "頁面資源載入失敗",
+    chunkDescription: "網站可能已更新部署，請重新整理頁面以載入最新資源。",
+    reloadPage: "重新整理頁面",
+  },
   overview: {
     asnLabel: "ASN",
     ipv4Prefix: "IPv4 網段",
@@ -108,6 +115,8 @@ export const zhTWMessages: Messages = {
     wireguardTab: "WireGuard",
     bird2Tab: "BIRD 2",
     copyConfig: "複製設定",
+    localOnlyNotice: "設定僅於瀏覽器本機產生，輸入內容不會上傳。",
+    loadError: "無法載入對等互連資訊。",
     contactTitle: "申請 Peer",
     contactItems: [
       "ASN 與接入節點",
