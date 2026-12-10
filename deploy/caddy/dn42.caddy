@@ -51,6 +51,6 @@ dn42.skyw.dev {
 }
 
 # DN42 internal HTTP direct access (no TLS redirect, no HSTS)
-http://xyz1024.dn42, http://172.20.17.67, http://[fdb2:ccc1:c5d1:2::1] {
+http://xyz1024.dn42, http://www.xyz1024.dn42, http://172.20.17.67, http://[fdb2:ccc1:c5d1:2::1] {
 	import dn42_portal_proxy
 }
